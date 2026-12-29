@@ -2,6 +2,7 @@
 
 blender -b --factory-startup -P art/cat.py -- contoh art/contoh.png
 blender -b --factory-startup -P art/cat.py -- gambar art/cat.bin [awal] [akhir]
+blender -b --factory-startup -P art/cat.py -- ikon art/meongklik.ico
 """
 import math
 import os
@@ -16,7 +17,7 @@ from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bake import BLUE, CODE, EYE, FUR, FURS, GREY, INK, PINK, SIZE, WHITE, YELLOW, bake, grow, near, paint, save_png
+from bake import BLUE, CODE, EYE, FUR, FURS, GREY, INK, PINK, SIZE, WHITE, YELLOW, bake, grow, near, paint, save_ico, save_png, shrink
 
 SCALE = 6  # Piksel render per piksel gambar.
 TILT = math.asin(0.3)  # Kamera melihat sedikit dari atas.
@@ -658,7 +659,22 @@ def sample(path):
     save_png(path, np.concatenate(rows, 0))
 
 
+def icon(path):
+    """Ikon file exe dari kucing hitam yang duduk. Ukuran kecil cuma kepalanya, sama dengan HEAD di src/sprites.rs."""
+    big = SIZE * SCALE // 2
+    cat = bake(*render(SITTING), big)
+    left, top, side = (n * big // SIZE for n in (52, 46, 55))
+    head = cat[top:top + side, left:left + side]
+    rows, columns = (np.flatnonzero((cat != 0).any(axis)) for axis in (1, 0))
+    side = max(np.ptp(rows), np.ptp(columns)) + 1
+    top, left = ((part[0] + part[-1] + 1 - side) // 2 for part in (rows, columns))
+    whole = cat[top:top + side, left:left + side]
+    save_ico(path, [shrink(head if size < 48 else whole, "Hitam", size) for size in (16, 20, 24, 32, 40, 48, 64, 96, 128, 256)])
+
+
 if __name__ == "__main__":
     mode, *options = sys.argv[sys.argv.index("--") + 1:]
+    if mode == "ikon":
+        SCALE = 12  # Ikon terbesar butuh gambar yang lebih rapat.
     set_up()
-    {"contoh": sample, "gambar": frames}[mode](*options)
+    {"contoh": sample, "gambar": frames, "ikon": icon}[mode](*options)

@@ -118,10 +118,40 @@ def paint(baked, fur, background):
     return np.rint(table[baked]).astype(np.uint8)
 
 
-def save_png(path, image):
-    height, width, _ = image.shape
+def png(image):
+    """Isi file PNG dari gambar RGB atau RGBA."""
+    height, width, channels = image.shape
     chunk = lambda t, b: struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b))
     rows = b"".join(b"\0" + row.tobytes() for row in image)
-    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    header = struct.pack(">IIBBBBB", width, height, 8, {3: 2, 4: 6}[channels], 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+def save_png(path, image):
     with open(path, "wb") as file:
-        file.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+        file.write(png(image))
+
+
+def shrink(baked, fur, size):
+    """Ubah hasil bake yang persegi jadi `size` x `size` piksel RGBA dengan latar transparan."""
+    black, white = (paint(baked, fur, c).astype(np.float64) for c in (0, 0xFFFFFF))
+    alpha = 255 - (white - black).mean(-1, keepdims=True)
+    # Seberapa banyak tiap piksel asal ikut di satu piksel hasil.
+    n = baked.shape[0]
+    edges = np.arange(size + 1) * n / size
+    cover = np.clip(np.minimum(edges[1:, None], np.arange(n) + 1) - np.maximum(edges[:-1, None], np.arange(n)), 0, 1) * size / n
+    full = np.einsum("yi,xj,ijc->yxc", cover, cover, np.concatenate([black, alpha], -1), optimize=True)
+    # Warnanya dibagi alpha supaya garis luar yang setengah transparan tetap putih.
+    full[..., :3] *= 255 / np.maximum(full[..., 3:], 1)
+    return np.rint(np.clip(full, 0, 255)).astype(np.uint8)
+
+
+def save_ico(path, images):
+    pictures = [png(image) for image in images]
+    data, at = struct.pack("<HHH", 0, 1, len(images)), 6 + 16 * len(images)
+    for image, picture in zip(images, pictures):
+        side = image.shape[0] % 256  # 0 berarti 256.
+        data += struct.pack("<BBBBHHII", side, side, 0, 0, 1, 32, len(picture), at)
+        at += len(picture)
+    with open(path, "wb") as file:
+        file.write(data + b"".join(pictures))

@@ -37,6 +37,8 @@ Butuh Windows 11 64-bit.
 
 Windows bisa menampilkan peringatan **Windows protected your PC**, karena aplikasinya belum punya tanda tangan resmi. Kalau lu percaya file-nya, klik **More info**, lalu **Run anyway**. Kalau ragu, [buat sendiri dari kodenya](#buat-sendiri-dari-kode).
 
+**Mau ikonnya di Desktop?** Klik kanan `meongklik.exe`, pilih **Show more options**, **Send to**, lalu **Desktop (create shortcut)**.
+
 Biar nyala terus tiap komputer hidup, nyalakan **Jalan saat Windows nyala** di jendela setting. Kalau file exe-nya dipindah lagi, nyalakan ulang.
 
 **Mau ganti ke versi baru?** Keluar dulu dari kucingnya, lalu timpa file lama dengan yang baru. Setting lu tetap ada.
@@ -129,7 +131,7 @@ Selesai kalau muncul tulisan `Finished`. File jadinya ada di folder `target`, la
 |---|---|
 | `cargo` atau `rustup` *is not recognized* | Tutup semua jendela PowerShell, lalu buka lagi |
 | `link.exe` *not found* | Pakai perintah yang ada `+stable-gnu`-nya |
-| `dlltool.exe` *program not found* | WinLibs belum terpasang atau PowerShell belum dibuka ulang. Ulangi langkah 1 |
+| `dlltool.exe` *program not found*, atau `windres gagal` | WinLibs belum terpasang atau PowerShell belum dibuka ulang. Ulangi langkah 1 |
 | *The system cannot find the path specified* | Alamat foldernya kepanjangan. Pindahkan ke tempat yang pendek, misalnya `C:\Meongklik` |
 | *failed to remove file* waktu dibuat ulang | Kucingnya masih jalan. Klik kanan ikonnya di dekat jam, lalu Keluar |
 
@@ -147,11 +149,13 @@ cargo +stable-gnu test
 | `src/main.rs` | Jendela kucing, tray, dan input |
 | `src/panel.rs` | Jendela setting |
 | `art/cat.py` | Model dan pose kucing, dirender dengan Blender |
+| `art/meongklik.ico` | Ikon file exe |
 
 Gambar kucingnya sudah jadi di `art/cat.bin`, jadi Blender cuma perlu kalau mau mengubah posenya. Dites dengan Blender 5.3:
 
 ```powershell
 blender -b --factory-startup -P art/cat.py -- gambar art/cat.bin
+blender -b --factory-startup -P art/cat.py -- ikon art/meongklik.ico
 ```
 
 ## Inspirasi
