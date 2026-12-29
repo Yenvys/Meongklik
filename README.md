@@ -4,7 +4,7 @@ Meongklik menggantikan pointer mouse di Windows dengan kucing kecil. Titik kecil
 
 Ditulis dengan Rust. Hasilnya satu file exe yang bisa jalan sendiri, dan memorinya sekitar setengah MB.
 
-**[Cara install](#cara-install)** · [Cara pakai](#cara-pakai) · [Privasi](#privasi)
+**[Unduh dan install](#cara-install)** · [Cara pakai](#cara-pakai) · [Privasi](#privasi)
 
 ![Semua gerakan kucing](gerakan.gif)
 
@@ -29,60 +29,17 @@ Dia juga kepanasan kalau CPU komputer kerja berat, dan ikut nunggu kalau Windows
 
 ## Cara install
 
-Butuh Windows 11 dan internet. File yang tinggal diunduh belum ada, jadi aplikasinya dibuat dulu di komputer lu. Cukup sekali.
+Butuh Windows 11 64-bit.
 
-### 1. Pasang alatnya
+1. Unduh **[meongklik.exe](https://github.com/Yenvys/Meongklik/releases/latest/download/meongklik.exe)**.
+2. Pindahkan ke tempat yang tetap, misalnya folder Documents.
+3. Klik dua kali. Jendela setting terbuka dan pointer lu jadi kucing.
 
-Buka **PowerShell** dari menu Start, lalu jalankan dua perintah ini satu per satu:
-
-```powershell
-winget install Rustlang.Rustup
-```
-
-```powershell
-winget install BrechtSanders.WinLibs.POSIX.UCRT
-```
-
-**Tutup PowerShell, lalu buka lagi** supaya alat yang baru dipasang terbaca. Setelah itu:
-
-```powershell
-rustup toolchain install stable-gnu
-```
-
-### 2. Unduh Meongklik
-
-1. Di halaman ini, klik tombol hijau **Code**, lalu **Download ZIP**.
-2. Klik kanan file ZIP-nya, lalu pilih **Extract All**.
-
-### 3. Buat aplikasinya
-
-1. Buka folder hasil ekstrak sampai kelihatan file `Cargo.toml`.
-2. Klik kolom alamat di atas folder, ketik `powershell`, lalu tekan Enter.
-3. Jalankan:
-
-```powershell
-cargo +stable-gnu build --release
-```
-
-Selesai kalau muncul tulisan `Finished`.
-
-### 4. Jalankan
-
-1. Buka folder `target`, lalu `release`.
-2. Pindahkan `meongklik.exe` ke tempat yang tetap, misalnya folder Documents. File ini bisa jalan sendiri, sisanya boleh dihapus.
-3. Klik dua kali `meongklik.exe`. Jendela setting terbuka dan pointer lu jadi kucing.
+Windows bisa menampilkan peringatan **Windows protected your PC**, karena aplikasinya belum punya tanda tangan resmi. Kalau lu percaya file-nya, klik **More info**, lalu **Run anyway**. Kalau ragu, [buat sendiri dari kodenya](#buat-sendiri-dari-kode).
 
 Biar nyala terus tiap komputer hidup, nyalakan **Jalan saat Windows nyala** di jendela setting. Kalau file exe-nya dipindah lagi, nyalakan ulang.
 
-### Kalau ada masalah
-
-| Yang muncul | Solusinya |
-|---|---|
-| `cargo` atau `rustup` *is not recognized* | Tutup semua jendela PowerShell, lalu buka lagi |
-| `link.exe` *not found* | Pakai perintah yang ada `+stable-gnu`-nya |
-| `dlltool.exe` *program not found* | WinLibs belum terpasang atau PowerShell belum dibuka ulang. Ulangi langkah 1 |
-| *The system cannot find the path specified* | Alamat foldernya kepanjangan. Pindahkan ke tempat yang pendek, misalnya `C:\Meongklik` |
-| *failed to remove file* waktu dibuat ulang | Kucingnya masih jalan. Klik kanan ikonnya di dekat jam, lalu Keluar |
+**Mau ganti ke versi baru?** Keluar dulu dari kucingnya, lalu timpa file lama dengan yang baru. Setting lu tetap ada.
 
 ## Cara pakai
 
@@ -126,6 +83,55 @@ Aplikasinya tidak memakai internet dan tidak merekam apa pun.
 - Kucing cuma tahu tombol mouse ditahan sambil digeser. Gaya drag juga muncul saat memblok teks atau memindahkan jendela.
 - Video atau game yang suaranya nyambung terus bisa dikira lagu. Jogetnya bisa dimatikan di setting.
 - Belum dites di Windows 10, layar berskala di atas 100%, dan dua monitor.
+
+## Buat sendiri dari kode
+
+Ini cuma perlu kalau lu nggak mau pakai file yang sudah jadi.
+
+### 1. Pasang alatnya
+
+Buka **PowerShell** dari menu Start, lalu jalankan dua perintah ini satu per satu:
+
+```powershell
+winget install Rustlang.Rustup
+```
+
+```powershell
+winget install BrechtSanders.WinLibs.POSIX.UCRT
+```
+
+**Tutup PowerShell, lalu buka lagi** supaya alat yang baru dipasang terbaca. Setelah itu:
+
+```powershell
+rustup toolchain install stable-gnu
+```
+
+### 2. Unduh Meongklik
+
+1. Di halaman ini, klik tombol hijau **Code**, lalu **Download ZIP**.
+2. Klik kanan file ZIP-nya, lalu pilih **Extract All**.
+
+### 3. Buat aplikasinya
+
+1. Buka folder hasil ekstrak sampai kelihatan file `Cargo.toml`.
+2. Klik kolom alamat di atas folder, ketik `powershell`, lalu tekan Enter.
+3. Jalankan:
+
+```powershell
+cargo +stable-gnu build --release
+```
+
+Selesai kalau muncul tulisan `Finished`. File jadinya ada di folder `target`, lalu `release`. `meongklik.exe` bisa jalan sendiri, jadi boleh dipindah dan sisanya dihapus.
+
+### Kalau ada masalah
+
+| Yang muncul | Solusinya |
+|---|---|
+| `cargo` atau `rustup` *is not recognized* | Tutup semua jendela PowerShell, lalu buka lagi |
+| `link.exe` *not found* | Pakai perintah yang ada `+stable-gnu`-nya |
+| `dlltool.exe` *program not found* | WinLibs belum terpasang atau PowerShell belum dibuka ulang. Ulangi langkah 1 |
+| *The system cannot find the path specified* | Alamat foldernya kepanjangan. Pindahkan ke tempat yang pendek, misalnya `C:\Meongklik` |
+| *failed to remove file* waktu dibuat ulang | Kucingnya masih jalan. Klik kanan ikonnya di dekat jam, lalu Keluar |
 
 ## Buat yang mau ngoprek
 
