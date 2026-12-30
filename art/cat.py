@@ -1,8 +1,12 @@
 """Model kucing dan rendernya.
 
 blender -b --factory-startup -P art/cat.py -- contoh art/contoh.png
-blender -b --factory-startup -P art/cat.py -- gambar art/cat.bin [awal] [akhir]
+blender -b --factory-startup -P art/cat.py -- gambar target/gambar [awal] [akhir]
 blender -b --factory-startup -P art/cat.py -- ikon art/meongklik.ico
+
+`gambar` menulis satu .npy per gambar. Padatkan jadi `art/cat.bin` dengan `python art/bake.py padat target/gambar art/cat.bin`.
+Kalau yang dirender cuma sebagian, isi dulu foldernya dengan `python art/bake.py buka art/cat.bin target/gambar`, karena `padat`
+membaca semua gambar dari sana.
 """
 import math
 import os
@@ -10,6 +14,7 @@ import sys
 import tempfile
 from dataclasses import dataclass, replace
 from functools import cache
+from itertools import groupby
 
 import bpy
 import numpy as np
@@ -17,7 +22,9 @@ from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bake import BLUE, CODE, EYE, FUR, FURS, GREY, INK, PINK, SIZE, WHITE, YELLOW, bake, grow, near, paint, save_ico, save_png, shrink
+import effects
+from bake import BLUE, CODE, EYE, FOLD, FUR, FURS, GREY, INK, PINK, SIZE, WHITE, YELLOW, bake, bake_close, grow, near, paint, save_ico, save_png, shrink
+from effects import heart, note
 
 SCALE = 6  # Piksel render per piksel gambar.
 TILT = math.asin(0.3)  # Kamera melihat sedikit dari atas.
@@ -40,15 +47,27 @@ class Rig:
     nod: tuple = (0, 0, 0)  # Putaran kepala dalam derajat: menunduk, menoleh, miring.
     paws: tuple = ((-7.5, 5, 11), (7.5, 5, 11), (-8, 5, -22), (8, 5, -22))
     tail: tuple = ((0, 30, -28), (0, 38, -39), (0, 54, -45), (0, 74, -42))
-    eyes: str = "buka"  # buka, bulat, setengah, tidur, senang, atau pusing
+    # Salah satu dari `EYES`, atau tidur, senang, pusing, marah, sayu, licik. Kalau kiri dan kanan beda: dua nama.
+    eyes: str | tuple = "buka"
+    pupil: tuple = (0, 0, 0, 0)  # Geseran bola mata kiri lalu kanan. Untuk mata memelas, geseran kilaunya.
     mouth: float = 0
     tongue: float = 0  # Lidah menjulur keluar mulut.
+    grin: float = 0  # Seringai dengan gigi.
+    pout: float = 0  # Bibir melengkung ke bawah.
+    nose: float = 0  # Hidung dan garis mulut, cuma kelihatan dari dekat.
+    cheek: float = 0  # Pipi menggembung.
+    blush: float = 0  # Rona di pipi.
     ear: float = 0  # Kedutan telinga kanan.
+    droop: float = 0  # Telinga turun ke samping.
     spin: tuple = (0, 0)  # Jungkir dalam derajat, dan tinggi porosnya.
     lift: float = 0
     dir: int = 0
     puff: float = 1  # Tebal ekor.
+    spikes: float = 0  # Bulu berdiri di punggung dan ekor.
     free: tuple = ()  # Kaki yang terangkat dekat muka. Tidak dilebur supaya tidak lengket.
+    pads: tuple = ()  # Kaki yang bantalannya kelihatan.
+    aim: float = 0  # Arah bantalan itu ke atas, dalam derajat.
+    shaka: float | None = None  # Putaran cakar 🤙 di kaki kanan depan, dalam radian.
 
 
 # Ekor berdiri yang miring ke samping, untuk kucing yang menghadap atau membelakangi kamera.
@@ -57,6 +76,11 @@ SITTING = Rig(rear=(0, 15, -6), chest=(0, 30, 2), fat=14, hips=9, slim=13, head=
               paws=((-6, 5, 12), (6, 5, 12), (-15, 5, 5), (15, 5, 5)), tail=((10, 10, -12), (25, 6, -13), (37, 9, -11), (42, 19, -9)))
 LYING = Rig(rear=(0, 14, -17), chest=(0, 13, 4), fat=14, head=(0, 22, 18), paws=((-8, 5, 25), (8, 5, 25), (-11, 5, -16), (11, 5, -16)),
             tail=((0, 10, -28), (-20, 5, -33), (-30, 4, -17), (-26, 4, 3)), eyes="tidur", dir=3)
+# Ekor duduk di sisi lain, supaya kaki kanan yang terangkat kelihatan.
+AWAY = tuple((-x, up, z) for x, up, z in SITTING.tail)
+# Mata terbuka: lebar, tinggi, dan jarak cincinnya dari bulu.
+EYES = {"buka": (5, 5.4, 0.3), "bulat": (6.4, 7, 0.3), "setengah": (5, 2.2, 0.3), "memelas": (7.4, 8, 0.6), "kosong": (4.6, 6.2, 1.0),
+        "kaget": (6.4, 7, 0.6), "juling": (6, 6.6, 0.6)}
 
 
 # ---------------------------------------------------------------- bentuk dasar
@@ -179,17 +203,22 @@ def build(rig):
         core += tube([rear + P(wide * rig.hips, 0, 0), chest + P(wide * rig.hips * 0.5, 0, 0)], [rig.fat, rig.slim], 2)
     core += [(pose @ P(x, 0, 0), 18.5) for x in (-3, 0, 3)]
     core += [(pose @ P(x, -7, 11), 8.5) for x in (-3, 0, 3)]  # Moncong kecil.
+    if rig.cheek:
+        core += [(pose @ P(x, -7, 7), 7 + rig.cheek) for x in (-12, -9, 9, 12)]
     core = fuse(core, 30)
 
     parts, loose = tube([P(*p) for p in rig.tail], [r * rig.puff for r in (6.5, 4.8, 3.9, 3.1)]), []
     for side in (-1, 1):
-        tip = rig.ear if side > 0 else 0
-        ear = tube([P(side * 11, 7, -2), P(side * 15, 19, -2), P(side * 18 + tip, 31, -2)], [11, 6.6, 2], 0.7)
+        tip, down = rig.ear if side > 0 else 0, rig.droop
+        ear = tube([P(side * 11, 7, -2), P(side * (15 + 6 * down), 19 - 5 * down, -2 - 2 * down),
+                    P(side * (18 + 12 * down) + tip, 31 - 14 * down, -2 - 5 * down)], [11, 6.6, 2], 0.7)
         parts += [(pose @ at, r) for at, r in ear]
     for i, paw in enumerate(rig.paws):
         side = -1 if i % 2 == 0 else 1
         hip = P(side * 6, rig.chest[1] - 3, rig.chest[2] + 2) if i < 2 else P(side * 7, rig.rear[1] - 3, rig.rear[2] - 1)
         leg = tube([hip, hip.lerp(P(*paw), 0.5), P(*paw), P(*paw) + P(0, 0, 1.5)], [9, 7.5, 6.2, 6])
+        if i == 1 and rig.shaka is not None:
+            leg += shaka(P(*paw), rig.shaka, root)
         if i in rig.free:
             loose.append(leg)
         else:
@@ -199,7 +228,41 @@ def build(rig):
     add(*surface, FUR, root)
     for leg in loose:
         add(*fuse(leg, 6), FUR, root)
+    if rig.spikes:
+        bristle(rig, root)
+    for i in rig.pads:
+        side, up, front = rig.paws[i]
+        c, s = math.cos(math.radians(rig.aim)), math.sin(math.radians(rig.aim))
+        pad = lambda x, y, out: P(side + x, up + y * c + out * s, front + out * c - y * s)
+        toes = [(pad(4.1 * math.sin(a), 4.1 * math.cos(a) - 0.6, 5.7), 1.7) for a in (-1.05, -0.36, 0.36, 1.05)]
+        blobs([(pad(0, -1.8, 6), 2.9), *toes], PINK, root, 0, 0)
     build_face(rig, head, pose, BVHTree.FromPolygons(surface[0].tolist(), surface[1].tolist()))
+
+
+def shaka(at, turn, root):
+    """Cakar 🤙: kepalan dengan jempol dan kelingking keluar. Bantalannya langsung dipasang, sisanya dilebur dengan kakinya."""
+    c, s = math.cos(turn), math.sin(turn)
+    on = lambda x, y, out=1: at + P(x * c - y * s, x * s + y * c, out)
+    blobs([(on(0, -2.4, 9), (4.6, 1.5, 3.3))], PINK, root, 0, 0)
+    for x in (-4.6, 0, 4.6):
+        blobs([(on(x, 4.4, 8.2), (1.9, 1.5, 2.1))], PINK, root, 0, 0)
+    return ([(on(x, 0.5), 7.4) for x in (-3, 0, 3)] + tube([on(-4.5, 1), on(-10, 7.5), on(-12.5, 15)], [4.8, 4, 3.3], 0.7)
+            + tube([on(4.5, 1), on(12, 4.5), on(17.5, 9.5)], [4.8, 3.9, 3.2], 0.7))
+
+
+def bristle(rig, root):
+    spike = lambda start, end, thick: blobs(tube([start, end], [thick, 0.6], 0.5), FUR, root, 0, 0.6)
+    way = [P(*p) for p in rig.tail]
+    along = (way[-1] - way[0]).normalized()
+    for at, thick in tube(way, [r * rig.puff for r in (6, 4.8, 3.9, 3.1)], 8.5):
+        for side in (-1, 1):
+            out = (P(side, 0, 0) - along * P(side, 0, 0).dot(along)).normalized()
+            spike(at + out * thick * 0.5, at + out * (thick + 6.5 * rig.spikes) + along * 5, 4.2)
+    for t in np.linspace(0.05, 0.8, 3):
+        at = P(*rig.rear).lerp(P(*rig.chest), t)
+        for angle in (-0.55, 0, 0.55):
+            out = P(math.sin(angle), math.cos(angle), -0.35).normalized()
+            spike(at + out * (rig.fat - 2), at + out * (rig.fat + 7 * rig.spikes), 4.4)
 
 
 def build_face(rig, head, pose, tree):
@@ -215,19 +278,64 @@ def build_face(rig, head, pose, tree):
     def line(points, radius, number, out=0.3):
         blobs(tube([face(x, y, out)[0] for x, y in points], [radius, radius], 0.4), number, head, smooth=1, voxel=0.35)
 
+    def disc(side, up, width, height, number, out):
+        """Bulatan pipih di permukaan wajah."""
+        blobs([(face(side, up, out)[0], (width, 1.1, height))], number, head, 0, 0)
+
     to_eye = (head.parent.matrix_world @ pose).to_3x3().transposed() @ Vector((0, -math.cos(TILT), math.sin(TILT)))
-    for side in (-1, 1):
+    for side, eye in zip((-1, 1), rig.eyes if isinstance(rig.eyes, tuple) else (rig.eyes,) * 2):
         x = side * 9.8
         if face(x, 0)[1].dot(to_eye) < 0.3:
             continue  # Hampir menyamping, cuma jadi garis tipis di tepi kepala.
-        if rig.eyes in ("buka", "bulat", "setengah"):
-            width, height = {"buka": (5, 5.4), "bulat": (6.4, 7), "setengah": (5, 2.2)}[rig.eyes]
-            line([(x + width * math.cos(a), height * math.sin(a)) for a in np.linspace(0, math.tau, 25)], 1.05, EYE)
-        elif rig.eyes == "pusing":
+        if eye in EYES:
+            width, height, out = EYES[eye]
+            line([(x + width * math.cos(a), height * math.sin(a)) for a in np.linspace(0, math.tau, 25)], 1.05, EYE, out)
+            if eye == "kosong":
+                disc(x, 0, width, height, WHITE, 0.5)
+            elif eye == "memelas":  # Penuh hitam, dengan dua kilau yang bergoyang.
+                wet = rig.pupil[0]
+                disc(x, 0, width - 0.6, height - 0.6, INK, 0.2)
+                disc(x - 1.6 + wet, 2.4, 3.1, 3.3, WHITE, 1.7)
+                disc(x + 2.4 - wet, -3, 1.8, 1.8, WHITE, 1.7)
+            elif eye in ("kaget", "juling"):
+                dx, dy = rig.pupil[:2] if side < 0 else rig.pupil[2:]
+                disc(x + dx, dy, 1.9, 2.1, EYE, 0.5)
+        elif eye == "pusing":
             line([(x + side * (0.5 + 0.43 * a) * math.cos(a), (0.5 + 0.43 * a) * math.sin(a)) for a in np.arange(0, 12.6, 0.5)], 0.8, EYE)
+        elif eye in ("marah", "sayu"):
+            # Setengah lingkaran di bawah kelopak lurus, yang miring ke hidung kalau marah dan ke luar kalau sayu.
+            out = side if eye == "marah" else -side
+            arc = [(x + out * 5.2 * math.cos(a), 5.4 * math.sin(a) - 0.5) for a in np.linspace(math.pi + 0.15, math.tau + 0.7, 16)]
+            middle = arc[0][0] * 0.5 + arc[-1][0] * 0.5, arc[0][1] * 0.5 + arc[-1][1] * 0.5
+            line([*arc, middle, arc[0]], 1.05, EYE)
+        elif eye == "licik":
+            line([(x + side * 5.6, 1.6), (x + side * 0.6, -0.2), (x - side * 5.2, -2.6)], 1.15, EYE)
+            line([(x + side * 5.0, 1.2), (x + side * 2.6, -2.6), (x - side * 1.6, -3.6), (x - side * 5.0, -2.8)], 0.9, EYE)
         else:
-            curve = 2.8 if rig.eyes == "senang" else -2.6
+            curve = 2.8 if eye == "senang" else -2.6
             line([(x - 5, 0), (x, curve), (x + 5, 0)], 1.2, EYE)
+    if rig.blush:
+        for side in (-14.5, 14.5):
+            if face(side, -7.5)[1].dot(to_eye) > 0.25:
+                disc(side, -7.5, 3.1 * rig.blush, 1.7 * rig.blush, PINK, 0.1)
+    if rig.nose:
+        size = rig.nose
+        blobs([(face(0, -5.2, 0.2)[0], (2.3 * size, 1.2, 1.5 * size)), (face(0, -6.3, 0.2)[0], (1.1 * size, 1.2, 1.1 * size))], PINK, head, 2, 0.3)
+        for side in (-1, 1):
+            line([(0, -7.6), (side * 1.9, -10), (side * 4.6, -9)], 0.42, FOLD, 0.2)
+    if rig.grin:
+        size = rig.grin
+        lip = lambda u, down: (u * 8.6 * size, -8.4 + 2.6 * u * u + 1.2 * u - down * (1 - u * u))
+        curve = lambda down: [lip(u, down) for u in np.linspace(-1, 1, 13)]
+        for down in np.linspace(0.3, 4.4 * size, 7):
+            line(curve(down), 0.75, WHITE, 0.2)
+        for down in (0, 4.7 * size):
+            line(curve(down), 0.8, INK, 0.7)
+        for u in (-0.6, -0.2, 0.2, 0.6):  # Sela gigi.
+            line([lip(u, 0), lip(u, 4.7 * size)], 0.42, INK, 0.8)
+    if rig.pout:
+        corner = -10.6 - rig.pout * 0.3
+        line([(-3.4, corner), (-1.2, -9.0), (1.2, -9.0), (3.4, corner)], 0.6, FOLD, 0.4)
     if rig.mouth:
         # Rongga mulut dengan lidah di dalamnya. Selalu menghadap depan.
         size, front = rig.mouth, -face(0, -9)[0].y
@@ -250,7 +358,6 @@ def set_up():
     scene.cycles.pixel_filter_type = "BOX"
     scene.cycles.filter_width = 0.01
     scene.cycles.max_bounces = 0
-    scene.render.resolution_x = scene.render.resolution_y = SIZE * SCALE
     scene.render.resolution_percentage = 100
     scene.render.use_persistent_data = False
     scene.view_settings.view_transform = "Raw"
@@ -258,25 +365,35 @@ def set_up():
     scene.render.image_settings.color_depth = "32"
     scene.render.film_transparent = True
     camera = bpy.data.cameras.new("kamera")
-    camera.type, camera.ortho_scale, camera.clip_end = "ORTHO", SIZE, 2000
+    camera.ortho_scale, camera.angle, camera.clip_end = SIZE, math.radians(50), 2000
     scene.camera = bpy.data.objects.new("kamera", camera)
     scene.collection.objects.link(scene.camera)
-    target = Vector((SIZE / 2 - GROUND[0], 0, (GROUND[1] - SIZE / 2) / math.cos(TILT)))
-    scene.camera.location = target + Vector((0, -math.cos(TILT), math.sin(TILT))) * 500
-    scene.camera.rotation_euler = (math.pi / 2 - TILT, 0, 0)
 
 
-def render(rig):
-    """Nomor bahan dan garis lipatan dari satu pose."""
+def render(rig, camera=None):
+    """Nomor bahan dan garis lipatan dari satu pose.
+
+    `camera` untuk kucing yang nempel ke layar: jaraknya, tinggi titik yang dilihat, dan kemiringannya dalam derajat.
+    """
     build(rig)
+    scene, scale = bpy.context.scene, 9 if camera else SCALE  # Yang dekat 1440 piksel, sesuai `bake_close`.
+    if camera:
+        distance, height, tilt = camera
+        tilt, target = math.radians(tilt), Vector((0, 0, height))
+    else:
+        distance, tilt, target = 500, TILT, Vector((SIZE / 2 - GROUND[0], 0, (GROUND[1] - SIZE / 2) / math.cos(TILT)))
+    scene.camera.data.type = "PERSP" if camera else "ORTHO"
+    scene.camera.location = target + Vector((0, -math.cos(tilt), math.sin(tilt))) * distance
+    scene.camera.rotation_euler = (math.pi / 2 - tilt, 0, 0)
+    scene.render.resolution_x = scene.render.resolution_y = SIZE * scale
     path = os.path.join(tempfile.gettempdir(), f"kucing_{os.getpid()}.exr")
-    bpy.context.scene.render.filepath = path
+    scene.render.filepath = path
     bpy.ops.render.render(write_still=True)
     image = bpy.data.images.load(path)
     image.colorspace_settings.name = "Non-Color"
     pixels = np.empty(len(image.pixels), np.float32)
     image.pixels.foreach_get(pixels)
-    pixels = pixels.reshape(SIZE * SCALE, SIZE * SCALE, -1)[::-1]
+    pixels = pixels.reshape(SIZE * scale, SIZE * scale, -1)[::-1]
     bpy.data.images.remove(image)
     os.remove(path)
     for obj in [o for o in bpy.data.objects if o.type != "CAMERA"]:
@@ -289,9 +406,9 @@ def render(rig):
     fold[1:] |= (np.abs(np.diff(pixels[..., 1], axis=0)) > 1.5) & fur[1:] & fur[:-1]
     fold[:, 1:] |= (np.abs(np.diff(pixels[..., 1], axis=1)) > 1.5) & fur[:, 1:] & fur[:, :-1]
     # Buang yang menempel di tepi luar kucing dan serpihan yang terlalu pendek.
-    fold &= ~grow(ids == 0, 1.2 * SCALE)
-    fold &= grow(fold & (near(fold, 4 * SCALE) > 7 * SCALE), 4 * SCALE)
-    return ids.astype(np.uint8), grow(fold, 0.45 * SCALE).astype(np.float32)
+    fold &= ~grow(ids == 0, 1.2 * scale)
+    fold &= grow(fold & (near(fold, 4 * scale) > 7 * scale), 4 * scale)
+    return ids.astype(np.uint8), grow(fold, 0.45 * scale)
 
 
 # ---------------------------------------------------------------- pose
@@ -353,10 +470,6 @@ def blend(a, b, t):
 def star(x, y):
     spikes = [(a * math.tau / 5) for a in range(5)]
     return [([(x, y), (x + 5.5 * math.sin(a), y - 5.5 * math.cos(a))], 2.3, 0.6) for a in spikes]
-
-
-def heart(x, y, size):
-    return [([(x + s * size * 0.45, y - size * 0.25), (x, y + size * 0.8)], size * 0.5, 0.6) for s in (-1, 1)]
 
 
 def snooze(x, y, size):
@@ -515,15 +628,6 @@ def hearts(i):
     return None, items
 
 
-def shocked(i):
-    a = (0.7, 1, 1, 0.5)[i]
-    rig = Rig(rear=(0, 25 + 7 * a, -14), chest=(0, 26 + 5 * a, 3), head=(0, 50 + 3 * a, 12), nod=(-4 * a, 0, (0, 3, -3, 0)[i]), eyes="bulat",
-              paws=((-9, 5, 9), (9, 5, 9), (-10, 5, -18), (10, 5, -18)), tail=((0, 35, -23), (0, 48, -31), (0, 64, -34), (0, 82, -33)),
-              puff=1 + 0.75 * a, lift=(8, 14, 6, 0)[i], dir=3)
-    mark = [([(133, 24), (133, 37)], 2.6, 1.7), ([(133, 44)] * 2, 2, 2)]
-    return rig, [(INK, mark, 2)] if i < 3 else []
-
-
 def curious(i):
     lean = (8, 18, 19, 9)[i]
     arc = [(127 + 5.5 * math.cos(a), 33 + 5.5 * math.sin(a)) for a in np.linspace(-math.pi, 0.5 * math.pi, 9)]
@@ -547,15 +651,13 @@ def dancing(i):
     notes = []
     for color, x, late in ((BLUE, 30, 0), (PINK, 126, 4)):
         up = (i + late) % 8
-        at, y = x + 3 * math.sin(up / 8 * math.tau), 58 - 4 * up
-        notes.append((color, [([(at, y)] * 2, 3.2, 3.2), ([(at + 2.4, y), (at + 2.4, y - 12)], 1, 1), ([(at + 2.4, y - 12), (at + 7, y - 8)], 1.5, 1)], 2))
+        notes.append((color, note(x + 3 * math.sin(up / 8 * math.tau), 58 - 4 * up), 2))
     return rig, notes
 
 
 def swatting(i):
     paw = ((28, 28, 18), (37, 42, 18), (27, 12, 27))[i]
-    away = [(-x, up, z) for x, up, z in SITTING.tail]  # Ekor di sisi lain, supaya kakinya kelihatan.
-    return replace(SITTING, nod=(0, (0, 8, 14)[i], (0, -6, 4)[i]), paws=(SITTING.paws[0], paw, *SITTING.paws[2:]), tail=away), []
+    return replace(SITTING, nod=(0, (0, 8, 14)[i], (0, -6, 4)[i]), paws=(SITTING.paws[0], paw, *SITTING.paws[2:]), tail=AWAY), []
 
 
 def folder(x, y, angle):
@@ -597,6 +699,163 @@ def hanging(i):
     return rig, [(YELLOW, folder(*CODE["GRIP"], -0.12 - 0.3 * swing), 2)]
 
 
+# ---------------------------------------------------------------- pose untuk tingkah di `effects.py`
+
+
+def startled(i):
+    """Menciut, loncat ke udara dan kelabakan, lalu mendarat membeku. Bulunya berdiri."""
+    def ground(wide, eyes, squash, spikes=1, look=0):
+        paws = ((-7.5 - 21 * wide, 5, 11 + 9 * wide), (7.5 + 21 * wide, 5, 11 + 7 * wide), (-8 - 18 * wide, 5, -22 - 10 * wide), (8 + 18 * wide, 5, -22 - 10 * wide))
+        return Rig(rear=(0, 27 - squash, -20), chest=(0, 27 - 1.4 * squash, 7), fat=11.5, head=(0, 49 - 1.6 * squash, 15), nod=(-2, 24 + look, 0), paws=paws,
+                   tail=((0, 32 - squash, -26), (3, 45 - squash, -35), (7, 59 - squash, -38), (12, 72 - squash, -36)),
+                   puff=1 + 0.8 * wide, spikes=spikes * wide, eyes=eyes, dir=14)
+
+    def air(wide, lift, flail=0, shake=0):
+        f = 6 * flail
+        paws = ((-15 - 20 * wide, 24 + 19 * wide + f, 12), (15 + 20 * wide, 24 + 16 * wide - f, 12), (-10 - 17 * wide, 6 - 4 * wide - f, 2), (10 + 17 * wide, 6 - 4 * wide + f, 2))
+        return Rig(rear=(0, 22, -6), chest=(0, 34, 2), slim=12, head=(shake, 57, 8), nod=(-10, 0, 5 * flail), paws=paws,
+                   tail=((6, 24, -14), (22, 30, -22), (34, 46, -26), (37 + shake, 68, -26)), puff=1.7, spikes=wide, eyes="kosong",
+                   mouth=5.5 * wide, tongue=2 * wide, lift=lift, free=(0, 1, 2, 3))
+
+    if i == 0:
+        return ground(0.25, "kaget", 6)
+    if i < 8:
+        return air(*((0.4, 6), (0.8, 16), (1, 22, 1), (1, 23, -1, 0.8), (1, 22, 0.35, -0.8), (1, 23, -0.35, 0.8), (0.8, 10))[i - 1])
+    return ground(1, *(("kosong", 7), ("kosong", 4, 0.6), ("tidur", 4, 0.6), ("kosong", 4, 0.3, 26))[i - 8])
+
+
+def greeting(i):
+    sway, up = wave(i, 4), min(1, i / 2)
+    paw = (12 + (15 + 6 * sway) * up, 12 + (48 - abs(sway) * 2) * up, 13)
+    return replace(SITTING, head=(-1.5, 52, 8), nod=(-5, 0, (-7 + 4 * sway) * up), paws=(SITTING.paws[0], paw, *SITTING.paws[2:]), tail=AWAY,
+                   eyes="bulat" if i < 3 else "senang", mouth=4.5, blush=1, lift=(0, 8, 3)[i] if i < 3 else 2.5 * abs(sway),
+                   free=(1,), pads=(1,) if i else ())
+
+
+def sulking(i):
+    """Pipinya gembung dan gemetar, balik badan, lalu memunggungi dan melirik."""
+    angry = replace(SITTING, head=(0, 49, 9), nod=(2, 0, 0), eyes="marah", droop=0.6, cheek=2.4)
+    if i < 6:
+        shake = (-1) ** i * (0.4 + 0.2 * i)
+        return replace(angry, head=(shake, 49, 10), nod=(5, 0, shake * 1.5), droop=(0.2, 0.4, 0.6, 0.6, 0.6, 0.6)[i],
+                       cheek=(0.5, 1.8, 2.8, 2.4, 2.8, 2.4)[i], blush=1.1)
+    if i < 9:
+        return replace(angry, dir=(2, 5, 8)[i - 6])
+    flick, peek = wave(i - 9, 4), i > 12
+    return replace(angry, nod=(2, 108 if peek else 0, 0), blush=1 if peek else 0, dir=8,
+                   tail=((10, 10, -12), (25, 6, -13), (37, 9 + 3 * flick, -11), (43, 17 + 9 * flick, -9)))
+
+
+def starving(i):
+    hungry = replace(SITTING, head=(0, 47, 9), nod=(15, 0, 0), eyes="setengah", droop=0.55, tail=(*SITTING.tail[:3], (42, 12, -9)))
+    if i == 0:
+        return hungry
+    return replace(hungry, head=(0, 50, 9), nod=(-10, 0, (5, 8, 8)[i - 1]), eyes="sayu", mouth=(0, 3, 0)[i - 1])
+
+
+def eating(i):
+    """Girang lihat ikan, tiga gigitan yang masing-masing dikunyah dua kali, lalu jilat bibir."""
+    wag = lambda k: (*SITTING.tail[:3], (42, 19 + 7 * (k % 2), -9))
+    if i < 2:
+        return replace(SITTING, head=(0, 52, 9), nod=(3, 0, 0), eyes="bulat", mouth=4.5, blush=1, lift=5 * i, tail=wag(i))
+    if i > 10:
+        k = i - 11
+        return replace(SITTING, head=(0, 51 + k % 2, 9), nod=(-5, 0, (0, 5, 8)[k]), eyes="senang", mouth=4.5, tongue=(1, 5, 3)[k], blush=1.1, tail=wag(k))
+    bite, k = divmod(i - 2, 3)
+    if k == 0:
+        return replace(SITTING, chest=(0, 27, 6), head=(0, 36, 19), nod=(30, 0, 0), eyes="senang", blush=1, tail=wag(bite))
+    lean = 6 * (-1) ** (k - 1 + bite)
+    return replace(SITTING, head=(lean / 5, 51 - 2 * k, 10), nod=(3, 0, lean), eyes="senang", cheek=(2.6, 1.2)[k - 1], blush=1.1, tail=wag(k - 1))
+
+
+def snickering(i):
+    """Mengintip ke samping sambil senyumnya melebar, lalu terkekeh sampai bahunya naik turun."""
+    if i < 3:
+        return replace(SITTING, head=(0, 50, 10), nod=(4, (18, 10, 0)[i], (0, 5, 9)[i]), eyes="licik", grin=(0, 0.6, 0.9)[i], blush=1, tail=AWAY)
+    up, side = (0, 1, 0.3, 1)[i - 3], (-1) ** (i - 3)
+    return replace(SITTING, chest=(0, 30 + 2 * up, 2), head=(1.2 * side, 50 + 3 * up, 12), nod=(-8 + 5 * up, 0, 10 + 3 * side), eyes="licik", grin=1.22, blush=1.1,
+                   paws=(SITTING.paws[0], (13, 34 + 2 * up, 27), *SITTING.paws[2:]), free=(1,), pads=(1,), aim=20,
+                   tail=(*AWAY[:3], (-42, 19 + 7 * up, -9)), lift=2 * up)
+
+
+def goofing(i):
+    """Matanya ke mana-mana, lidahnya keluar, dan cakarnya bikin tanda 🤙."""
+    sway, up = wave(i, 6), 1 if i else 0.5
+    look = ((-2, 1.5, 2, -1), (-2.6, 2, 2.6, -2), (-2.6, 0, 2.6, 0), (-2, -2, 2.2, 2), (-2.6, 1, 2.6, -1.4), (-1, 2.4, 1.4, -2.4))[i]
+    return replace(SITTING, head=(-4, 51 + abs(sway), 9), nod=(-9, 0, -9 + 4 * sway), eyes="juling", pupil=look, mouth=(3, 4.6, 5, 4.6, 5, 4.6)[i],
+                   tongue=(0, 4, 6, 5, 6, 4.5)[i], blush=1, paws=(SITTING.paws[0], (26 + 14 * up, 16 + 33 * up + sway, 19), *SITTING.paws[2:]), free=(1,),
+                   shaka=0.05 + (0, 0.28, 0.1, -0.2, -0.28, 0.02)[i], tail=(*AWAY[:3], (-42, 19 + 5 * sway, -9)))
+
+
+def baffled(i):
+    """Kucing bulat yang kepalanya maju dan mulutnya mangap."""
+    step, lean, mouth, near = ((0, 0, 0, 0), (0, 0, 0, 0), (0.6, 4, 2, 2), (1, 9, 5, 6), (1, 10, 5.6, 7), (0.8, 9, 2.4, 4), (0.8, 9, 0, 4))[i]
+    return replace(SITTING, fat=18.5, hips=11, slim=15.5, rear=(0, 19, -4), paws=((-8, 5, 15), (8, 5, 15), (-20, 5, 8), (20, 5, 8)),
+                   head=(0, 52 - 1.5 * step, 9 + near), nod=(-3 - 4 * step, -38 * (1 - step) if i < 3 else 0, lean),
+                   eyes="tidur" if i == 1 else "kaget", pupil=(0, 0.4, 0, 0.4), mouth=mouth, ear=(0, 0, 5, 0, 0, 4, 0)[i],
+                   tail=((12, 10, -14), (30, 6, -14), (43, 9, -11), (47, 19, -9)))
+
+
+def begging(i):
+    """Kepalanya menunduk, matanya berkaca-kaca, dan bibirnya gemetar."""
+    if i < 3:
+        a = (0.3, 0.7, 1)[i]
+        return replace(SITTING, head=(0, 51 - 4 * a, 9 + 3 * a), nod=(2 + 6 * a, 0, 0), eyes="memelas" if i else "bulat", droop=0.45 * a, pout=1, blush=a)
+    sway, odd = wave(i - 3, 4), (i - 3) % 2
+    return replace(SITTING, head=(0.5 - odd, 47, 12), nod=(8, 0, 5 + 1.5 * sway), eyes="memelas", pupil=(0.5 * sway, 0, 0, 0), droop=0.5, pout=1 + 2 * odd, blush=1.2,
+                   paws=((-4, 5, 13), (4, 5, 13), *SITTING.paws[2:]), tail=(*SITTING.tail[:3], (40, 9 + 2 * sway, -4)))
+
+
+def chasing(i):
+    """Satu putaran mengejar ekor, lalu duduk bengong."""
+    if i < 8:
+        return replace(running(2 * i, 1 + i % 6), chest=(5, 25, 4), rear=(-2, 25, -17), head=(15, 45, 6), nod=(8, 52, 0), eyes="bulat",
+                       tail=((2, 30, -26), (16, 33, -34), (32, 34, -30), (39, 36, -14)))
+    return replace(SITTING, nod=(0, 0, (6, 7, 7, 5)[i - 8]), eyes="bulat")
+
+
+def winking(i):
+    eye, lean, ear = (("buka", 0, 0), ("setengah", 4, 3), ("senang", 10, 6), ("senang", 12, 6), ("senang", 11, 3), ("setengah", 5, 0))[i]
+    return replace(SITTING, head=(lean / 6, 51, 9), nod=(-2, 0, lean), eyes=("buka", eye), ear=ear, blush=1)
+
+
+def approaching(i):
+    """Mendekat, mengendus, berkedip, miring, menepuk kaca, lalu mundur. Hasilnya pose dan kameranya.
+
+    Makin dekat makin dilihat dari atas, jadi kepalanya besar dan badannya tetap utuh.
+    """
+    t = (i / 9) ** 0.8 if i < 10 else 1 - (i - 21) / 5 if i > 21 else 1
+    camera = 386 * (92 / 386) ** t, 50 - 9 * t, 17.5 + 30.5 * t
+    if i < 10 or i > 21:
+        return replace(walking(0, i % 6 if i < 10 else 27 - i), nose=1, nod=(-44 * t, 0, 0), eyes="buka" if i < 10 else "senang"), camera
+    if i < 13:
+        sniff = wave(i - 10, 3, 0.4)
+        change = dict(head=(0, 50 + 1.6 * sniff, 13 + sniff), nod=(-44 + 4 * sniff, 0, 0), nose=1 + 0.12 * sniff)
+    elif i < 15:
+        change = dict(eyes=("setengah", "tidur")[i - 13])
+    elif i < 19:
+        change = dict(nod=(-44, 0, (8, 15, 16, 9)[i - 15]), eyes="bulat")
+    else:
+        reach = (0.5, 1, 0.8)[i - 19]
+        paw = (15 + 4 * reach, 24 + 29 * reach, 27 + 7 * reach)
+        change = dict(nod=(-44, 4, 6), paws=(Rig.paws[0], paw, *Rig.paws[2:]), free=(1,), pads=(1,), aim=48, mouth=2.5 if reach == 1 else 0)
+    return replace(Rig(tail=tail_at(0), nose=1, nod=(-44, 0, 0)), **change), camera
+
+
+def act(pose, steps):
+    """Tingkah yang satu gambar per langkah. `steps` berisi nomor pose dan efek tiap langkahnya."""
+    return lambda i: (pose(steps[i][0]), steps[i][1])
+
+
+def close_up(steps):
+    """Seperti `act`, ditambah kameranya."""
+    def shot(i):
+        rig, camera = approaching(steps[i][0])
+        return rig, steps[i][1], camera
+    return shot
+
+
+# Isinya fungsi dari nomor gambar ke pose dan efeknya, dan untuk `CLOSE` juga kameranya. Pose `None` berarti tanpa kucing.
 POSES = {
     "STAND": standing,
     "SIT": lambda i: (replace(SITTING, tail=(*SITTING.tail[:3], (42 - (0, 1, 3, 1.5)[i], 19 + (0, 4, 8, 5)[i], -9))), []),
@@ -621,29 +880,39 @@ POSES = {
     "FLAT": flat,
     "PURR": purring,
     "HEARTS": hearts,
-    "SHOCK": shocked,
+    "SHOCK": act(startled, effects.shock()),
     "CURIOUS": curious,
     "DROWSY": drowsy,
     "DANCE": dancing,
     "HANG": hanging,
     "FOLDER": lambda i: (None, [(YELLOW, folder(*CODE["BITE"], -0.1), 2)]),
+    "GREET": act(greeting, effects.greet()),
+    "SULK": act(sulking, effects.sulk()),
+    "HUNGRY": act(starving, effects.hungry()),
+    "EAT": act(eating, effects.eat()),
+    "SMUG": act(snickering, effects.smug()),
+    "GOOFY": act(goofing, effects.goofy()),
+    "HUH": act(baffled, effects.huh()),
+    "BEG": act(begging, effects.beg()),
+    "TAIL": act(chasing, effects.tail()),
+    "WINK": act(winking, effects.wink()),
+    "CLOSE": close_up(effects.close()),
 }
 
 
-def frames(path, first=0, last=CODE["COUNT"]):
-    """Render gambar `first` sampai sebelum `last` ke tempatnya di `path`."""
-    size = SIZE * SIZE
-    if not os.path.exists(path):
-        with open(path, "wb") as file:
-            file.truncate(size * CODE["COUNT"])
-    for index in range(int(first), int(last)):
-        name = max((n for n in POSES if CODE[n] <= index), key=CODE.get)
-        rig, props = POSES[name](index - CODE[name])
-        empty = np.zeros((SIZE * SCALE,) * 2)
-        ids, fold = render(rig) if rig else (empty.astype(np.uint8), empty)
-        with open(path, "r+b") as file:
-            file.seek(index * size)
-            file.write(bake(ids, fold, props=props).tobytes())
+def frames(folder, first=0, last=CODE["COUNT"]):
+    """Render gambar `first` sampai sebelum `last`, masing-masing ke satu .npy di `folder`."""
+    os.makedirs(folder, exist_ok=True)
+    empty = np.zeros((SIZE * SCALE,) * 2, np.uint8)
+    for name, group in groupby(range(int(first), int(last)), lambda index: max((n for n in POSES if CODE[n] <= index), key=CODE.get)):
+        shots = {}  # Satu pose dipakai di banyak langkah, jadi cukup dirender sekali.
+        for index in group:
+            rig, props, *camera = POSES[name](index - CODE[name])
+            key = repr((rig, camera))
+            if key not in shots:
+                shots[key] = render(rig, *camera) if rig else (empty, empty)
+            picture = bake_close(*shots[key], props, camera[0][0]) if camera else bake(*shots[key], props=props)
+            np.save(os.path.join(folder, f"{index:03}.npy"), picture)
 
 
 def sample(path):

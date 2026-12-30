@@ -4,12 +4,13 @@ use crate::{cat::View, poses};
 use windows_sys::core::{PCWSTR, w};
 
 pub const SIZE: usize = 160;
+/// Sisi gambar kucing yang nempel ke layar.
+pub const BIG: usize = 360;
 /// Sisi gambar di layar untuk ukuran kecil, sedang, dan besar.
 pub const SIDES: [usize; 3] = [120, SIZE, 240];
-const LEN: usize = SIZE * SIZE;
 
-/// Hasil render `art/cat.py`.
-static DATA: &[u8; LEN * poses::COUNT] = include_bytes!("../art/cat.bin");
+/// Hasil render `art/cat.py`, dipadatkan oleh `art/bake.py`: letak tiap gambar (u32), lalu pasangan (panjang, nilai).
+static DATA: &[u8] = include_bytes!("../art/cat.bin");
 
 pub struct Fur {
     pub name: PCWSTR,
@@ -35,13 +36,53 @@ pub const ALL: (usize, usize, usize) = (0, 0, SIZE);
 pub const BUST: (usize, usize, usize) = (39, 38, 82);
 pub const HEAD: (usize, usize, usize) = (52, 46, 55);
 
-pub fn frame(index: usize) -> &'static [u8] {
-    &DATA[index * LEN..(index + 1) * LEN]
+/// Pembuka satu gambar, sedikit demi sedikit supaya `paint` tidak perlu menyalin gambar penuh.
+struct Rows {
+    data: &'static [u8],
+    left: u8,
+    value: u8,
+}
+
+impl Rows {
+    fn new(index: usize) -> Self {
+        let offset = u32::from_le_bytes(*DATA[4 * index..].first_chunk().unwrap());
+        Rows { data: &DATA[4 * poses::COUNT + offset as usize..], left: 0, value: 0 }
+    }
+
+    /// Isi `row` dengan piksel berikutnya. Satu deretan boleh bersambung ke baris berikutnya.
+    fn read(&mut self, row: &mut [u8]) {
+        let mut at = 0;
+        while at < row.len() {
+            if self.left == 0 {
+                let (&[left, value], rest) = self.data.split_first_chunk().unwrap();
+                (self.left, self.value, self.data) = (left, value, rest);
+            }
+            let run = (row.len() - at).min(self.left as usize);
+            row[at..at + run].fill(self.value);
+            self.left -= run as u8;
+            at += run;
+        }
+    }
+}
+
+pub fn frame_side(index: usize) -> usize {
+    if index < poses::CLOSE { SIZE } else { BIG }
+}
+
+/// Sisi jendela untuk satu gambar. Kucing besar yang nempel tidak ikut jadi 540 px, karena memorinya lewat 1 MB.
+pub fn view_side(index: usize, size: usize) -> usize {
+    if index < poses::CLOSE { SIDES[size] } else { [270, BIG, BIG][size] }
+}
+
+pub fn frame(index: usize) -> Vec<u8> {
+    let mut cells = vec![0; frame_side(index).pow(2)];
+    Rows::new(index).read(&mut cells);
+    cells
 }
 
 /// Warna ARGB premultiplied untuk tiap nilai piksel.
 pub fn palette(fur: &Fur) -> [u32; 256] {
-    let mut colors = [0; 10];
+    let mut colors = [0; 12];
     for (id, color) in [
         (poses::WHITE, 0xFFFFFF),
         (poses::FUR, fur.coat),
@@ -52,6 +93,8 @@ pub fn palette(fur: &Fur) -> [u32; 256] {
         (poses::GREY, 0x9AA3B2),
         (poses::BLUE, 0x5BB8FF),
         (poses::FOLD, fur.fold),
+        (poses::RED, 0xF2453D),
+        (poses::ORANGE, 0xF08A3C),
     ] {
         colors[id as usize] = 0xFF00_0000 | color;
     }
@@ -99,36 +142,53 @@ pub fn picture(index: usize, area: (usize, usize, usize), size: usize, palette: 
     (0..size * size).map(|i| average(i % size, i / size)).collect()
 }
 
-/// Gambar `view` ke kanvas `side` x `side` piksel. Ukuran selain `SIZE` dihaluskan.
+/// Gambar `view` ke kanvas `side` x `side` piksel. Ukuran selain ukuran gambarnya dihaluskan.
 pub fn paint(view: View, palette: &[u32; 256], side: usize, out: &mut [u32]) {
-    let mut cells = [0; LEN];
-    cells.copy_from_slice(frame(view.index));
-    let mirror = |cells: &mut [u8; LEN]| cells.chunks_exact_mut(SIZE).for_each(<[u8]>::reverse);
     // Folder di mulut ikut dicermin. Balon tidak, karena ada tulisannya.
     let mirror_last = view.overlay == Some(poses::FOLDER);
-    if view.flip && !mirror_last {
-        mirror(&mut cells);
-    }
-    if let Some(overlay) = view.overlay {
-        for (cell, mark) in cells.iter_mut().zip(frame(overlay)).filter(|(_, mark)| **mark != 0) {
-            *cell = *mark;
+    let from = frame_side(view.index);
+    let mut cat = Rows::new(view.index);
+    let mut overlay = view.overlay.map(Rows::new);
+    // Baris berikutnya dari gambar jadinya.
+    let mut next_line = |cells: &mut [u8]| {
+        cat.read(cells);
+        if view.flip && !mirror_last {
+            cells.reverse();
         }
-    }
-    if view.flip && mirror_last {
-        mirror(&mut cells);
-    }
-    if side == SIZE {
-        out.iter_mut().zip(cells).for_each(|(pixel, cell)| *pixel = palette[cell as usize]);
+        if let Some(overlay) = &mut overlay {
+            let mut marks = [0; SIZE];
+            overlay.read(&mut marks);
+            for (cell, mark) in cells.iter_mut().zip(marks).filter(|(_, mark)| *mark != 0) {
+                *cell = mark;
+            }
+        }
+        if view.flip && mirror_last {
+            cells.reverse();
+        }
+    };
+    if side == from {
+        let mut cells = [0; BIG];
+        for row in out.chunks_exact_mut(from) {
+            next_line(&mut cells[..from]);
+            row.iter_mut().zip(cells).for_each(|(pixel, cell)| *pixel = palette[cell as usize]);
+        }
         return;
     }
     // Dua sel yang mengapit satu piksel layar, dan bobot sel kedua dari 256.
     let between = |i: usize| {
-        let at = ((2 * i + 1) * SIZE * 128 / side).saturating_sub(128);
-        (at >> 8, ((at >> 8) + 1).min(SIZE - 1), (at & 255) as u32)
+        let at = ((2 * i + 1) * from * 128 / side).saturating_sub(128);
+        (at >> 8, ((at >> 8) + 1).min(from - 1), (at & 255) as u32)
     };
     let spots: Vec<_> = (0..side).map(between).collect();
+    // Baris sel ke-y ada di `lines[y % 2]`. `top` dan `bottom` berurutan dan tidak pernah mundur.
+    let mut lines = [[0; BIG]; 2];
+    let mut read = 0;
     for (row, &(top, bottom, down)) in out.chunks_exact_mut(side).zip(&spots) {
-        let (upper, lower) = (&cells[top * SIZE..][..SIZE], &cells[bottom * SIZE..][..SIZE]);
+        while read <= bottom {
+            next_line(&mut lines[read % 2][..from]);
+            read += 1;
+        }
+        let (upper, lower) = (&lines[top % 2], &lines[bottom % 2]);
         for (pixel, &(left, right, along)) in row.iter_mut().zip(&spots) {
             let (a, b, c, d) = (upper[left], upper[right], lower[left], lower[right]);
             let color = |cell: u8| palette[cell as usize];
@@ -154,6 +214,8 @@ fn blend(from: u32, to: u32, weight: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LEN: usize = SIZE * SIZE;
 
     fn painted(view: View, side: usize) -> Vec<u32> {
         let mut out = vec![0x1234_5678; side * side];
@@ -200,6 +262,21 @@ mod tests {
     }
 
     #[test]
+    fn the_close_up_is_painted_from_its_bigger_picture() {
+        let view = View { index: poses::CLOSE, flip: false, overlay: None };
+        let palette = palette(&FURS[1]);
+        let expected: Vec<u32> = frame(poses::CLOSE).iter().map(|i| palette[*i as usize]).collect();
+        assert!(painted(view, BIG) == expected);
+        // Ukuran kecil memakai 270 px. Kucingnya sama, cuma tiga perempatnya.
+        let small = painted(view, 270);
+        let middle = |pixels: &[u32], side: usize| pixels[side / 2 * side + side / 2];
+        let covered = |pixels: &[u32]| pixels.iter().map(|color| (color >> 24) as f32 / 255.0).sum::<f32>();
+        let ratio = covered(&small) / covered(&expected) / 0.75_f32.powi(2);
+        assert!((0.98..1.02).contains(&ratio), "luas kucing dekat meleset: {ratio}");
+        assert_eq!(middle(&small, 270), middle(&expected, BIG));
+    }
+
+    #[test]
     fn scaled_pictures_show_the_whole_cat() {
         for (index, area) in [(poses::SIT, ALL), (poses::SLEEP + 1, ALL)] {
             for size in [64, 76, 114, 152] {
@@ -243,6 +320,25 @@ mod tests {
     }
 
     #[test]
+    fn every_picture_unpacks_to_its_full_size() {
+        let (table, body) = DATA.split_at(4 * poses::COUNT);
+        let offsets: Vec<_> = table.chunks_exact(4).map(|at| u32::from_le_bytes(at.try_into().unwrap()) as usize).collect();
+        // Tiap gambar berakhir tepat di awal gambar berikutnya, yang terakhir di ujung data.
+        let mut bounds = offsets.clone();
+        bounds.sort();
+        assert_eq!(bounds[0], 0, "ada data sebelum gambar pertama");
+        assert!(bounds.last() < Some(&body.len()), "tabel letaknya tidak cocok dengan datanya");
+        bounds.push(body.len());
+        for (index, &start) in offsets.iter().enumerate() {
+            let end = bounds.iter().copied().find(|&at| at > start).unwrap();
+            let runs = body[start..end].chunks(2);
+            assert!(runs.clone().all(|run| run.len() == 2 && run[0] > 0), "gambar {index}: deretannya rusak");
+            let pixels: usize = runs.map(|run| run[0] as usize).sum();
+            assert_eq!(pixels, frame_side(index).pow(2), "gambar {index}: jumlah pikselnya salah");
+        }
+    }
+
+    #[test]
     fn index_zero_is_fully_transparent() {
         assert!(FURS.iter().all(|fur| palette(fur)[0] == 0));
     }
@@ -279,9 +375,13 @@ mod tests {
 
     #[test]
     fn nothing_is_cut_off_at_the_edges() {
-        let edge = |i: usize| i < SIZE || i >= LEN - SIZE || i % SIZE == 0 || i % SIZE == SIZE - 1;
         for index in 0..poses::COUNT {
-            assert!(!frame(index).iter().enumerate().any(|(i, p)| edge(i) && *p != 0), "gambar {index} terpotong");
+            let side = frame_side(index);
+            let edge = |i: usize| i < side || i >= side * (side - 1) || i % side == 0 || i % side == side - 1;
+            // Garis putih kaki yang menepuk kaca berakhir di kolom terluar. Di bawah 15 berarti belum penuh, jadi belum terpotong.
+            let taps = [39, 41, 43, 45].map(|step| poses::CLOSE + step);
+            let most = if taps.contains(&index) { 14 } else { 0 };
+            assert!(!frame(index).iter().enumerate().any(|(i, p)| edge(i) && *p > most), "gambar {index} terpotong");
         }
     }
 
@@ -295,12 +395,13 @@ mod tests {
 
     #[test]
     fn animated_poses_actually_move() {
-        for index in 0..poses::COUNT - 1 {
+        // Tingkah yang gambarnya satu per langkah boleh diam sebentar.
+        for index in (0..poses::GREET - 1).filter(|i| !(poses::SHOCK - 1..poses::CURIOUS).contains(i)) {
             let starts = [
                 poses::SIT, poses::SLEEP, poses::ROLL, poses::DIZZY, poses::MEOW, poses::BALLOON, poses::BLINK,
                 poses::GROOM, poses::STRETCH, poses::POUNCE, poses::PET, poses::TYPE, poses::HOT, poses::SWAT,
                 poses::LOAD, poses::LIE, poses::WAKE, poses::PAWS, poses::FALL, poses::FLAT, poses::PURR,
-                poses::HEARTS, poses::SHOCK, poses::CURIOUS, poses::DROWSY, poses::DANCE,
+                poses::HEARTS, poses::DROWSY, poses::DANCE,
             ];
             if !starts.contains(&(index + 1)) {
                 assert!(frame(index) != frame(index + 1), "gambar {index} dan berikutnya sama");

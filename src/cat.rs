@@ -5,6 +5,8 @@ use std::f32::consts::FRAC_PI_8;
 
 /// Tengah badan kucing di dalam gambar.
 pub const ANCHOR: (f32, f32) = (80.0, 95.0);
+/// Titik yang sama di gambar nempel.
+pub const CLOSE_ANCHOR: (f32, f32) = (180.0, 195.0);
 
 /// Mulai lari kalau titik lebih jauh dari ini (px dari tengah badan).
 const START: f32 = 90.0;
@@ -49,7 +51,6 @@ const SWAT_TIME: f64 = 0.3;
 /// Dua klik dalam waktu ini dibalas dua kaki sekaligus.
 const DOUBLE_CLICK: f64 = 0.4;
 const PAWS_TIME: f64 = 0.45;
-const SHOCK_TIME: f64 = 0.8;
 const WAKE_TIME: f64 = 0.4;
 const STRETCH_TIME: f64 = 1.0;
 /// Pointer tunggu yang cuma sekilas tidak dihitung.
@@ -80,6 +81,28 @@ const LEAP_TIME: f64 = 0.25;
 const LAND_TIME: f64 = 0.15;
 const LEAP_MAX: f32 = 300.0;
 
+// Pemicu tingkah sekali jalan. Lamanya ada di `act`.
+/// Tingkah yang belum sempat dimainkan batal setelah ini.
+const WISH_TIME: f64 = 10.0;
+/// Disapa lagi setelah selama ini tanpa input.
+const AWAY: f32 = 300.0;
+/// Kaget: suara sekeras `LOUD` yang datang paling lama `SUDDEN` detik setelah bunyi pertama sejak hening.
+const HUSH: f64 = 30.0;
+const LOUD: f32 = 0.35;
+const SUDDEN: f64 = 0.3;
+const SHOCK_EVERY: f64 = 120.0;
+/// Selama masih di udara, pointer pun tidak bisa memotongnya.
+const SHOCK_AIR: f64 = 1.2;
+const SHOCK_TIME: f64 = 5.0;
+/// Ngambek: diklik sebanyak ini di badannya.
+const POKES: usize = 5;
+const POKE_WINDOW: f64 = 3.0;
+const SMUG_CHANCE: f32 = 1.0 / 3.0;
+/// Joget dan ngetik selama ini baru ada tingkah penutupnya.
+const DANCED: f32 = 20.0;
+const TYPED: f64 = 20.0;
+const HUH_EVERY: f64 = 300.0;
+
 /// Tombol kiri ditahan sambil digeser sejauh ini dianggap drag.
 const DRAG_START: f32 = 16.0;
 /// Makin kecil makin cepat kucing naik ke pointer.
@@ -108,6 +131,26 @@ const GROOM_TIME: f64 = 3.0;
 const GROOM_EVERY: (f64, f64) = (10.0, 20.0);
 const CURIOUS_TIME: f64 = 1.6;
 const CURIOUS_EVERY: (f64, f64) = (12.0, 25.0);
+const TAIL_TIME: f64 = 7.2;
+const TAIL_EVERY: (f64, f64) = (25.0, 60.0);
+const WINK_TIME: f64 = 1.8;
+const WINK_EVERY: (f64, f64) = (15.0, 30.0);
+/// Memelas: selama ini tidak dielus.
+const BEG_EVERY: f64 = 1800.0;
+const HUNGRY_EVERY: f64 = 120.0;
+/// Nempel ke layar: selama ini tanpa input apa pun.
+const CLOSE_AFTER: f64 = 20.0;
+const CLOSE_CHANCE: f32 = 1.0 / 3.0;
+const CLOSE_EVERY: f64 = 600.0;
+
+/// Tingkah acak selagi duduk, urut prioritas: lamanya dan jarak antar kemunculan.
+const ANTICS: [(Mood, f64, (f64, f64)); 5] = [
+    (Mood::Tail, TAIL_TIME, TAIL_EVERY),
+    (Mood::Wink, WINK_TIME, WINK_EVERY),
+    (Mood::Groom, GROOM_TIME, GROOM_EVERY),
+    (Mood::Curious, CURIOUS_TIME, CURIOUS_EVERY),
+    (Mood::Blink, BLINK_TIME, BLINK_EVERY),
+];
 
 /// Yang terjadi sejak tick sebelumnya.
 #[derive(Clone, Copy, Default)]
@@ -128,6 +171,13 @@ pub struct Input {
     pub cpu: f32,
     /// Seberapa keras suara speaker sekarang, 0 sampai 1.
     pub sound: f32,
+    /// Detik antara input ini dan input sebelumnya di seluruh Windows, 0 kalau tidak ada input baru.
+    pub away: f32,
+    /// Baterai 20% ke bawah.
+    pub low: bool,
+    pub plugged: bool,
+    /// Boleh nempel ke layar.
+    pub closeups: bool,
 }
 
 /// Gambar yang harus tampil.
@@ -153,12 +203,25 @@ pub enum Mood {
     Stretch,
     Pounce,
     Run,
+    // Dari sini sampai `Huh` dimainkan sekali setelah ada kejadian.
+    Greet,
+    Sulk,
+    Eat,
+    Smug,
+    Goofy,
+    Huh,
     Swat,
     Hot,
     Load,
     Type,
     Dance,
     Stand,
+    // Dari sini sampai `Wink` muncul sendiri selagi duduk, dan diselesaikan walaupun sudah waktunya ngantuk.
+    Beg,
+    Hungry,
+    Close,
+    Tail,
+    Wink,
     Groom,
     Curious,
     Blink,
@@ -219,6 +282,45 @@ fn all_within<const N: usize>(times: &mut [f64; N], now: f64, window: f64) -> bo
 fn extend(burst: Option<(f64, f64)>, now: f64, gap: f64) -> Option<(f64, f64)> {
     let first = burst.filter(|(_, last)| now - last < gap).map_or(now, |(first, _)| first);
     Some((first, now))
+}
+
+/// Tingkah bergambar jadi: gambar pertama, jumlah gambar, dan lamanya. Tiap gambar tampil 0,1 detik, lalu berulang.
+fn act(mood: Mood) -> Option<(usize, usize, f64)> {
+    Some(match mood {
+        Mood::Shock => (poses::SHOCK, 50, SHOCK_TIME),
+        Mood::Greet => (poses::GREET, 36, 3.6),
+        Mood::Sulk => (poses::SULK, 72, 7.2),
+        Mood::Eat => (poses::EAT, 48, 4.8),
+        Mood::Smug => (poses::SMUG, 48, 4.8),
+        Mood::Goofy => (poses::GOOFY, 48, 4.8),
+        Mood::Huh => (poses::HUH, 60, 6.0),
+        Mood::Beg => (poses::BEG, 60, 6.0),
+        Mood::Hungry => (poses::HUNGRY, 24, 4.8),
+        Mood::Close => (poses::CLOSE, 54, 5.4),
+        Mood::Tail => (poses::TAIL, 72, TAIL_TIME),
+        Mood::Wink => (poses::WINK, 18, WINK_TIME),
+        Mood::Drag
+        | Mood::Land
+        | Mood::Dizzy
+        | Mood::Meow
+        | Mood::Roll
+        | Mood::Pet
+        | Mood::Stretch
+        | Mood::Pounce
+        | Mood::Run
+        | Mood::Swat
+        | Mood::Hot
+        | Mood::Load
+        | Mood::Type
+        | Mood::Dance
+        | Mood::Stand
+        | Mood::Groom
+        | Mood::Curious
+        | Mood::Blink
+        | Mood::Sit
+        | Mood::Drowsy
+        | Mood::Sleep => return None,
+    })
 }
 
 struct Leap {
@@ -282,9 +384,31 @@ pub struct Cat {
     pressed: Option<(f32, f32)>,
     hang: Option<Hang>,
     hold: Hold,
-    next_blink: f64,
-    next_groom: f64,
-    next_curious: f64,
+    /// Tingkah sekali jalan yang menunggu giliran, dan sejak kapan.
+    wish: Option<(Mood, f64)>,
+    plugged: bool,
+    /// Bunyi pertama dan terakhir sejak hening. Pertama 0 berarti sudah tidak bisa mengagetkan.
+    noise: Option<(f64, f64)>,
+    /// Kapan terakhir kaget karena suara.
+    shocked: f64,
+    pokes: [f64; POKES],
+    /// Berapa lama kucing joget di lagu ini.
+    danced: f32,
+    /// Kapan terakhir bingung karena ngetiknya berhenti.
+    wondered: f64,
+    /// Kapan tiap `ANTICS` muncul lagi.
+    next: [f64; ANTICS.len()],
+    /// Kapan terakhir ada input apa pun, juga yang tidak membuat kucingnya sibuk.
+    input_at: f64,
+    /// Kapan terakhir dielus atau memelas.
+    begged: f64,
+    /// Kapan terakhir lapar.
+    hungered: f64,
+    /// Kapan terakhir nempel.
+    closed: f64,
+    /// Nempel sudah diundi di duduk yang ini, dan yang menang tapi belum sempat tampil.
+    close_rolled: bool,
+    close_due: bool,
     random: u32,
 }
 
@@ -324,10 +448,69 @@ impl Cat {
             pressed: None,
             hang: None,
             hold: Hold::Bite,
-            next_blink: 0.0,
-            next_groom: 0.0,
-            next_curious: 0.0,
+            wish: None,
+            // Supaya aplikasi yang dibuka selagi dicas tidak langsung makan.
+            plugged: true,
+            noise: None,
+            shocked: f64::NEG_INFINITY,
+            pokes: [f64::NEG_INFINITY; POKES],
+            danced: 0.0,
+            wondered: f64::NEG_INFINITY,
+            next: [0.0; ANTICS.len()],
+            input_at: 0.0,
+            begged: 0.0,
+            hungered: f64::NEG_INFINITY,
+            closed: f64::NEG_INFINITY,
+            close_rolled: false,
+            close_due: false,
             random: seed.max(1),
+        }
+    }
+
+    /// Kucing baru yang berdiri di tempat lain, tapi tingkah yang berjeda panjang tetap menunggu sisanya.
+    pub fn moved_to(&self, x: f32, y: f32) -> Self {
+        // Jam kucing baru mulai lagi dari nol.
+        let ago = |at: f64| at - self.now;
+        Self {
+            shocked: ago(self.shocked),
+            wondered: ago(self.wondered),
+            begged: ago(self.begged),
+            hungered: ago(self.hungered),
+            closed: ago(self.closed),
+            ..Self::new(x, y, self.random)
+        }
+    }
+
+    pub fn greet(&mut self) {
+        self.wish(Mood::Greet);
+    }
+
+    /// Hitung hening dari sekarang. Jogetnya juga dilupakan, karena lagunya belum tentu habis.
+    pub fn restart_hush(&mut self) {
+        self.noise = Some((0.0, self.now));
+        self.danced = 0.0;
+    }
+
+    /// Jam kucing berhenti selama dia sembunyi atau layar terkunci. Yang belum selesai jangan menyusul sejam kemudian.
+    pub fn forget(&mut self) {
+        self.restart_hush();
+        // Kalau belum pernah tampil, sapaan pertamanya tetap ditunggu.
+        if self.now > 0.0 {
+            self.wish = None;
+        }
+        if self.mood < Mood::Stand || self.acting() {
+            self.mood = Mood::Stand;
+        }
+        self.dizzy_until = 0.0;
+        self.input_at = self.now;
+        self.close_due = false;
+        self.typing = None;
+    }
+
+    /// Mainkan `mood` begitu tidak ada yang lebih penting. Yang sudah menunggu cuma diganti oleh yang lebih atas.
+    fn wish(&mut self, mood: Mood) {
+        if mood != self.mood && self.wish.is_none_or(|(waiting, _)| mood < waiting) {
+            self.wish = Some((mood, self.now));
         }
     }
 
@@ -351,6 +534,11 @@ impl Cat {
         }
         if mood < Mood::Stand {
             self.rest_from = self.now;
+        }
+        if self.acting() {
+            // Klik selama tingkah sekali jalan tidak dibalas, juga tidak sesudahnya. Tingkah selagi duduk tidak
+            // terpengaruh, karena klik sudah mengakhirinya di `pick`.
+            self.swat_until = self.now;
         }
         match mood {
             Mood::Run => self.chase(input, dt),
@@ -381,6 +569,7 @@ impl Cat {
 
     /// Terjemahkan input jadi pemicu.
     fn sense(&mut self, input: &Input, dt: f32) {
+        self.wish = self.wish.filter(|(_, from)| self.now - from < WISH_TIME);
         let at = (input.x, input.y);
         let moved = self.pointer.replace(at).is_some_and(|old| old != at);
         if moved {
@@ -391,6 +580,20 @@ impl Cat {
             }
         } else if self.now - self.pointer_moved >= POUNCE_REST {
             self.may_pounce = true;
+        }
+        let touched = moved
+            || input.left
+            || input.right
+            || input.wheel
+            || input.volume
+            || input.typed
+            || input.held
+            || input.away > 0.0;
+        if touched {
+            self.input_at = self.now;
+        }
+        if touched || !input.closeups {
+            self.close_due = false;
         }
         self.pressed = input.held.then(|| self.pressed.unwrap_or(at));
         if input.volume {
@@ -408,9 +611,27 @@ impl Cat {
             if self.mood == Mood::Swat {
                 self.since = self.now;
             }
+            if self.on_body(at) && all_within(&mut self.pokes, self.now, POKE_WINDOW) {
+                self.wish(Mood::Sulk);
+            }
+        }
+        if self.mood == Mood::Sulk {
+            // Klik yang membuatnya ngambek dan yang datang selagi ngambek tidak dihitung lagi sesudahnya.
+            self.pokes = [f64::NEG_INFINITY; POKES];
         }
         if input.typed && !moved {
             self.typing = extend(self.typing, self.now, TYPING_GAP);
+        }
+        if let Some((first, last)) = self.typing
+            && self.now - last >= TYPING_GAP
+        {
+            self.typing = None;
+            // Klik dan scroll juga berarti tangannya sudah pindah ke mouse.
+            let mouse = self.clicked.max(self.roll_until - ROLL_TIME);
+            if last - first >= TYPED && mouse <= last && self.now - self.wondered >= HUH_EVERY {
+                self.wondered = self.now;
+                self.wish(Mood::Huh);
+            }
         }
         self.loudest = input.sound.max(self.loudest * (-dt / LOUD_MEMORY).exp());
         if input.sound > SILENCE && input.sound > self.loudest * QUIET_PART {
@@ -418,6 +639,18 @@ impl Cat {
         }
         self.music =
             self.sound.is_some_and(|(first, last)| last - first >= MUSIC_AFTER && self.now - last < MUSIC_STOP);
+        if self.mood == Mood::Dance {
+            self.danced += dt;
+        }
+        if !self.music {
+            if self.danced >= DANCED {
+                self.wish(Mood::Goofy);
+            }
+            self.danced = 0.0;
+        }
+        if input.sound > SILENCE {
+            self.noise = extend(self.noise, self.now, HUSH);
+        }
         self.waiting_from = input.waiting.then(|| self.waiting_from.unwrap_or(self.now));
         let crossing = if self.hot { input.cpu < COOL_LOAD } else { input.cpu > HOT_LOAD };
         self.heat = if crossing { self.heat + dt } else { 0.0 };
@@ -425,10 +658,28 @@ impl Cat {
             self.hot = !self.hot;
             self.heat = 0.0;
         }
+        if input.away >= AWAY {
+            self.greet();
+        }
+        if input.low && input.plugged && !self.plugged {
+            self.wish(Mood::Eat);
+        }
+        self.plugged = input.plugged;
+        if self.mood == Mood::Dizzy && self.now >= self.dizzy_until {
+            self.wish(Mood::Sulk);
+        }
+        if self.now < self.pet_until {
+            self.begged = self.now;
+            self.wish = self.wish.filter(|(mood, _)| *mood != Mood::Sulk);
+        }
+    }
+
+    fn on_body(&self, at: (f32, f32)) -> bool {
+        (at.0 - self.x).hypot(at.1 - self.y) < BODY_RADIUS
     }
 
     fn sense_swings(&mut self, at: (f32, f32)) {
-        let on_body = (at.0 - self.x).hypot(at.1 - self.y) < BODY_RADIUS;
+        let on_body = self.on_body(at);
         for (axis, at) in self.axes.iter_mut().zip([at.0, at.1]) {
             let Some(width) = axis.turned(at) else { continue };
             if width >= SHAKE_WIDTH {
@@ -452,6 +703,16 @@ impl Cat {
         let typing = self
             .typing
             .is_some_and(|(first, last)| last - first >= TYPING_START && self.now - last < TYPING_GAP);
+        let pouncing = self.still_in(Mood::Pounce, CROUCH_TIME + LEAP_TIME + LAND_TIME);
+        if self.mood == Mood::Pounce && !pouncing && !far && self.roll_dice() < SMUG_CHANCE {
+            self.wish(Mood::Smug);
+        }
+        let startled = input.sound > LOUD
+            && self.noise.is_some_and(|(first, _)| first >= HUSH && self.now - first <= SUDDEN);
+        if startled {
+            // Satu bunyi dinilai sekali. Kalau saat itu ada yang lebih penting, kagetnya tidak menyusul.
+            self.restart_hush();
+        }
 
         let dragged = |(x, y): (f32, f32)| (input.x - x).hypot(input.y - y) >= DRAG_START;
         if input.held && self.mood == Mood::Drag || self.pressed.is_some_and(dragged) {
@@ -466,17 +727,25 @@ impl Cat {
             Mood::Roll
         } else if self.now < self.pet_until {
             Mood::Pet
-        } else if self.still_in(Mood::Shock, SHOCK_TIME) || asleep && swatting {
+        } else if self.still_in(Mood::Shock, SHOCK_AIR) || asleep && swatting {
+            Mood::Shock
+        } else if startled && self.now - self.shocked >= SHOCK_EVERY {
+            // Terbang dari awal, walaupun masih mendarat dari kaget sebelumnya.
+            (self.shocked, self.since) = (self.now, self.now);
             Mood::Shock
         } else if self.still_in(Mood::Stretch, WAKE_TIME + STRETCH_TIME)
-            || asleep && (far || self.hot || typing || self.music)
+            || asleep && (far || self.hot || typing || self.music || self.wish.is_some())
         {
             Mood::Stretch
-        } else if self.still_in(Mood::Pounce, CROUCH_TIME + LEAP_TIME + LAND_TIME) {
+        } else if pouncing {
             Mood::Pounce
         } else if far {
             let rested = std::mem::take(&mut self.may_pounce);
             if rested && dx.abs() > dy.abs() && self.roll_dice() < POUNCE_CHANCE { Mood::Pounce } else { Mood::Run }
+        } else if self.mood < Mood::Stand && act(self.mood).is_some_and(|(_, _, time)| self.age() < time) {
+            self.mood
+        } else if let Some((mood, _)) = self.wish.take() {
+            mood
         } else if swatting {
             Mood::Swat
         } else if self.hot {
@@ -488,12 +757,30 @@ impl Cat {
         } else if self.music {
             Mood::Dance
         } else {
-            self.rest()
+            self.rest(input)
         }
     }
 
-    fn rest(&mut self) -> Mood {
+    fn rest(&mut self, input: &Input) -> Mood {
         let resting = self.now - self.rest_from;
+        if (SIT_AFTER..DROWSY_AFTER).contains(&resting) {
+            if self.mood == Mood::Stand {
+                for (i, (_, _, every)) in ANTICS.into_iter().enumerate() {
+                    self.next[i] = self.soon(every);
+                }
+                (self.close_rolled, self.close_due) = (false, false);
+            }
+            if !self.close_rolled && self.now - self.input_at >= CLOSE_AFTER {
+                self.close_rolled = true;
+                self.close_due =
+                    input.closeups && self.now - self.closed >= CLOSE_EVERY && self.roll_dice() < CLOSE_CHANCE;
+            }
+        }
+        // Tingkah yang sedang tampil diselesaikan dulu. Nempel langsung bubar begitu ada input.
+        let wanted = self.mood != Mood::Close || input.closeups && self.input_at < self.since;
+        if wanted && act(self.mood).is_some_and(|(_, _, time)| self.age() < time) {
+            return self.mood;
+        }
         if resting >= SLEEP_AFTER {
             return Mood::Sleep;
         }
@@ -503,29 +790,29 @@ impl Cat {
         if resting < SIT_AFTER {
             return Mood::Stand;
         }
-        if self.mood == Mood::Stand {
-            self.next_blink = self.soon(BLINK_EVERY);
-            self.next_groom = self.soon(GROOM_EVERY);
-            self.next_curious = self.soon(CURIOUS_EVERY);
+        if ANTICS.iter().any(|&(mood, time, _)| self.still_in(mood, time)) {
+            return self.mood;
         }
-        if self.still_in(Mood::Groom, GROOM_TIME) {
-            Mood::Groom
-        } else if self.still_in(Mood::Curious, CURIOUS_TIME) {
-            Mood::Curious
-        } else if self.still_in(Mood::Blink, BLINK_TIME) {
-            Mood::Blink
-        } else if self.now >= self.next_groom {
-            self.next_groom = self.soon(GROOM_EVERY) + GROOM_TIME;
-            Mood::Groom
-        } else if self.now >= self.next_curious {
-            self.next_curious = self.soon(CURIOUS_EVERY) + CURIOUS_TIME;
-            Mood::Curious
-        } else if self.now >= self.next_blink {
-            self.next_blink = self.soon(BLINK_EVERY);
-            Mood::Blink
-        } else {
-            Mood::Sit
+        if self.now - self.begged >= BEG_EVERY {
+            self.begged = self.now;
+            return Mood::Beg;
         }
+        if input.low && !input.plugged && self.now - self.hungered >= HUNGRY_EVERY {
+            self.hungered = self.now;
+            return Mood::Hungry;
+        }
+        if std::mem::take(&mut self.close_due) {
+            self.closed = self.now;
+            return Mood::Close;
+        }
+        for (i, (mood, time, every)) in ANTICS.into_iter().enumerate() {
+            if self.now >= self.next[i] {
+                // Jeda kedip dihitung dari mulainya, yang lain dari selesainya.
+                self.next[i] = self.soon(every) + if mood == Mood::Blink { 0.0 } else { time };
+                return mood;
+            }
+        }
+        Mood::Sit
     }
 
     fn age(&self) -> f64 {
@@ -648,9 +935,14 @@ impl Cat {
         self.dir = (i32::from(self.dir) + away.clamp(-steps, steps)).rem_euclid(16) as u8;
     }
 
-    /// Perlu tick cepat.
+    /// Bergerak, jadi perlu tick cepat.
     pub fn busy(&self) -> bool {
-        self.mood <= Mood::Swat
+        self.mood <= Mood::Run || self.mood == Mood::Swat
+    }
+
+    /// Sedang memainkan tingkah bergambar jadi, sekali jalan atau selagi duduk.
+    pub fn acting(&self) -> bool {
+        act(self.mood).is_some()
     }
 
     pub fn view(&self) -> View {
@@ -690,7 +982,6 @@ impl Cat {
             Mood::Roll => cycle(poses::ROLL, 8, 16.0),
             Mood::Pet if purr < PURR_TIME => poses::PURR + usize::from(dir),
             Mood::Pet => cycle(poses::PET, 4, 5.0),
-            Mood::Shock => once(poses::SHOCK, 4, 0.0, SHOCK_TIME),
             Mood::Stretch if age < WAKE_TIME => once(poses::WAKE, 3, 0.0, WAKE_TIME),
             Mood::Stretch => once(poses::STRETCH, 6, WAKE_TIME, STRETCH_TIME),
             Mood::Pounce if age < CROUCH_TIME => cycle(poses::POUNCE, 4, 12.0),
@@ -713,14 +1004,15 @@ impl Cat {
             Mood::Drowsy => cycle(poses::DROWSY, 4, 1.5),
             Mood::Sleep if age < LIE_TIME => once(poses::LIE, 4, 0.0, LIE_TIME),
             Mood::Sleep => cycle(poses::SLEEP, 2, 1.0),
+            _ => act(self.mood).map_or(facing, |(first, count, _)| cycle(first, count, 10.0)),
         };
         View {
             index,
             flip: match self.mood {
                 Mood::Swat => self.right_paw && !self.both_paws,
                 // Gambarnya punya huruf atau tanda baca, atau bersambung dengan yang punya.
-                Mood::Sleep | Mood::Stretch | Mood::Curious | Mood::Shock | Mood::Dance => false,
-                _ => flip,
+                Mood::Sleep | Mood::Stretch | Mood::Curious | Mood::Dance => false,
+                _ => flip && !self.acting(),
             },
             overlay: match self.mood {
                 Mood::Drag if carry => Some(poses::FOLDER),
@@ -753,7 +1045,7 @@ mod tests {
     }
 
     const NEAR: Input =
-        Input { x: 70.0, y: 0.0, left: false, right: false, wheel: false, volume: false, typed: false, waiting: false, held: false, cpu: 0.0, sound: 0.0 };
+        Input { x: 70.0, y: 0.0, left: false, right: false, wheel: false, volume: false, typed: false, waiting: false, held: false, cpu: 0.0, sound: 0.0, away: 0.0, low: false, plugged: false, closeups: false };
 
     fn run(cat: &mut Cat, input: Input, secs: f32) {
         for _ in 0..(secs / DT).round() as u32 {
@@ -792,7 +1084,7 @@ mod tests {
     }
 
     fn sitting(mood: Mood) -> bool {
-        matches!(mood, Mood::Sit | Mood::Blink | Mood::Groom | Mood::Curious)
+        matches!(mood, Mood::Sit | Mood::Blink | Mood::Groom | Mood::Curious | Mood::Tail | Mood::Wink)
     }
 
     // Gerak
@@ -882,8 +1174,14 @@ mod tests {
         assert_eq!(cat.mood, Mood::Stand);
         run(&mut cat, NEAR, 0.2);
         assert!(sitting(cat.mood), "{:?}", cat.mood);
+        // Kejar ekor dan kedip sebelah yang mulai sebelum detik 45 menunda ngantuk, jadi di sini tidak dijadwalkan.
+        cat.next[..2].fill(f64::INFINITY);
         run(&mut cat, NEAR, 41.7);
         assert!(sitting(cat.mood), "{:?}", cat.mood);
+        // Yang lain tidak menundanya, juga yang baru saja mulai.
+        (cat.mood, cat.next[2]) = (Mood::Sit, cat.now);
+        cat.update(&NEAR, DT);
+        assert_eq!(cat.mood, Mood::Groom);
         run(&mut cat, NEAR, 0.4);
         assert_eq!(cat.mood, Mood::Drowsy);
         run(&mut cat, NEAR, 14.6);
@@ -1079,7 +1377,7 @@ mod tests {
         run(&mut cat, NEAR, 61.0);
         cat.update(&Input { left: true, ..NEAR }, DT);
         assert_eq!(cat.mood, Mood::Shock);
-        assert!((lasts(&mut cat, NEAR) - 0.8).abs() < 0.05);
+        assert!((lasts(&mut cat, NEAR) - 5.0).abs() < 0.05);
         assert_eq!(cat.mood, Mood::Stand);
     }
 
@@ -1459,6 +1757,1021 @@ mod tests {
         assert_eq!(cat.mood, Mood::Stand);
     }
 
+    // Tingkah sekali jalan
+
+    const ACTS: [(Mood, f32); 7] = [
+        (Mood::Shock, 5.0),
+        (Mood::Greet, 3.6),
+        (Mood::Sulk, 7.2),
+        (Mood::Eat, 4.8),
+        (Mood::Smug, 4.8),
+        (Mood::Goofy, 4.8),
+        (Mood::Huh, 6.0),
+    ];
+    const BACK: Input = Input { away: 300.0, ..NEAR };
+    const FAR: Input = Input { x: 900.0, ..NEAR };
+    const LOW: Input = Input { low: true, ..NEAR };
+    const CHARGING: Input = Input { plugged: true, ..LOW };
+    const TYPING: Input = Input { typed: true, ..NEAR };
+    const BANG: Input = Input { sound: 0.5, ..NEAR };
+    const CLICK: Input = Input { left: true, ..NEAR };
+    /// Klik di badannya.
+    const POKE: Input = Input { x: 40.0, ..CLICK };
+
+    fn poke(cat: &mut Cat, times: u32, input: Input) {
+        for _ in 0..times {
+            cat.update(&input, DT);
+            run(cat, Input { left: false, ..input }, 0.4);
+        }
+    }
+
+    /// Goyang sampai pusing, lalu tunggu sampai pusingnya selesai.
+    fn recovered() -> Cat {
+        let mut cat = resting();
+        swing(&mut cat, 70.0, 150.0, 8.0, 1.2);
+        assert_eq!(cat.mood, Mood::Dizzy);
+        lasts(&mut cat, NEAR);
+        cat
+    }
+
+    /// Kucing yang baru saja menerkam sampai ke pointer di (300, 0).
+    fn pounced(seed: u32) -> Option<Cat> {
+        let mut cat = provoke(seed, 4.0, 300.0, 0.0);
+        (cat.mood == Mood::Pounce).then(|| {
+            lasts(&mut cat, at(300.0, 0.0));
+            cat
+        })
+    }
+
+    /// Kucing yang baru mulai bertingkah karena kejadian aslinya, dan tempat pointernya.
+    fn acting(mood: Mood) -> (Cat, Input) {
+        let (mut cat, mut input) = (resting(), NEAR);
+        match mood {
+            Mood::Shock => {
+                run(&mut cat, NEAR, 31.0);
+                cat.update(&BANG, DT);
+            }
+            Mood::Greet => cat.update(&BACK, DT),
+            Mood::Sulk => cat = recovered(),
+            Mood::Eat => {
+                cat.update(&LOW, DT);
+                cat.update(&CHARGING, DT);
+            }
+            Mood::Smug => {
+                cat = (1..=300).filter_map(pounced).find(|cat| cat.mood == Mood::Smug).expect("tidak pernah nyehehe");
+                input = at(300.0, 0.0);
+            }
+            Mood::Goofy => {
+                run(&mut cat, SONG, 26.1);
+                run(&mut cat, NEAR, 2.0);
+            }
+            Mood::Huh => {
+                run(&mut cat, TYPING, 21.0);
+                run(&mut cat, NEAR, 2.0);
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(cat.mood, mood);
+        (cat, input)
+    }
+
+    #[test]
+    fn every_act_plays_once_for_its_own_time() {
+        for (mood, secs) in ACTS {
+            let (mut cat, input) = acting(mood);
+            assert!(cat.acting() && cat.busy() == (mood == Mood::Shock), "{mood:?}");
+            let time = lasts(&mut cat, input);
+            assert!((time - secs).abs() < 0.05, "{mood:?} {time}");
+            assert_eq!(cat.mood, Mood::Stand, "setelah {mood:?}");
+            assert!(!cat.acting() && !cat.busy());
+        }
+    }
+
+    #[test]
+    fn greets_when_the_app_opens_and_after_five_minutes_away() {
+        let mut cat = resting();
+        cat.greet();
+        cat.update(&NEAR, DT);
+        assert_eq!(cat.mood, Mood::Greet);
+        assert!((lasts(&mut cat, NEAR) - 3.6).abs() < 0.05);
+
+        cat.update(&Input { away: 299.0, ..NEAR }, DT);
+        assert_eq!(cat.mood, Mood::Stand);
+        cat.update(&BACK, DT);
+        assert_eq!(cat.mood, Mood::Greet);
+    }
+
+    #[test]
+    fn a_far_pointer_comes_first_and_the_greeting_follows() {
+        let mut cat = resting();
+        cat.update(&Input { away: 300.0, ..FAR }, DT);
+        assert_eq!(cat.mood, Mood::Run);
+        lasts(&mut cat, FAR);
+        assert_eq!(cat.mood, Mood::Greet);
+        assert!((dist(&cat, 900.0, 0.0) - STOP).abs() < 1.0);
+    }
+
+    /// Lari terus `secs` detik setelah kembali, lalu pointernya berhenti dan kucingnya sampai.
+    fn after_running(secs: f32) -> Mood {
+        let mut cat = resting();
+        let mut input = Input { away: 300.0, ..FAR };
+        for _ in 0..(secs / DT) as u32 {
+            cat.update(&input, DT);
+            assert_eq!(cat.mood, Mood::Run);
+            input.x += 1000.0 * DT;
+            input.away = 0.0;
+        }
+        lasts(&mut cat, input);
+        cat.mood
+    }
+
+    #[test]
+    fn a_wish_is_dropped_after_ten_seconds() {
+        assert_eq!(after_running(9.0), Mood::Greet);
+        assert_eq!(after_running(10.1), Mood::Stand);
+    }
+
+    #[test]
+    fn the_higher_wish_wins_and_an_expired_one_makes_room() {
+        // Baterai dicas dan user kembali selagi kucing menggulung, dalam dua urutan.
+        for wishes in [[CHARGING, BACK], [BACK, CHARGING]] {
+            let mut cat = resting();
+            cat.update(&LOW, DT);
+            for input in wishes {
+                cat.update(&Input { wheel: true, low: true, ..input }, DT);
+            }
+            assert_eq!(cat.mood, Mood::Roll);
+            lasts(&mut cat, CHARGING);
+            assert_eq!(cat.mood, Mood::Greet);
+            lasts(&mut cat, CHARGING);
+            assert_eq!(cat.mood, Mood::Stand, "yang menunggu cuma satu");
+        }
+        let mut cat = resting();
+        let rolling = Input { wheel: true, ..LOW };
+        cat.update(&Input { away: 300.0, ..rolling }, DT);
+        run(&mut cat, rolling, 10.1);
+        cat.update(&Input { plugged: true, ..rolling }, DT);
+        lasts(&mut cat, CHARGING);
+        assert_eq!(cat.mood, Mood::Eat);
+    }
+
+    #[test]
+    fn returning_or_charging_wakes_the_cat_first() {
+        for (before, wakes, mood) in [(NEAR, BACK, Mood::Greet), (LOW, CHARGING, Mood::Eat)] {
+            let mut cat = resting();
+            run(&mut cat, before, 61.0);
+            assert_eq!(cat.mood, Mood::Sleep);
+            cat.update(&wakes, DT);
+            assert_eq!(cat.mood, Mood::Stretch);
+            let after = Input { away: 0.0, ..wakes };
+            assert!((lasts(&mut cat, after) - 1.4).abs() < 0.05);
+            assert_eq!(cat.mood, mood);
+        }
+    }
+
+    #[test]
+    fn every_act_stops_when_the_pointer_runs_away() {
+        for (mood, _) in ACTS {
+            let (mut cat, input) = acting(mood);
+            run(&mut cat, input, 1.25);
+            assert_eq!(cat.mood, mood);
+            // Ke atas, karena ke samping bisa jadi terkaman.
+            let up = at(input.x, -900.0);
+            cat.update(&up, DT);
+            assert_eq!(cat.mood, Mood::Run, "{mood:?}");
+            for _ in 0..600 {
+                cat.update(&up, DT);
+                assert_ne!(cat.mood, mood, "diulang");
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_part_of_the_flight_is_not_interrupted_by_the_pointer() {
+        let (mut cat, _) = acting(Mood::Shock);
+        run(&mut cat, FAR, 1.15);
+        assert_eq!((cat.mood, cat.x), (Mood::Shock, 0.0));
+        run(&mut cat, FAR, 0.1);
+        assert!(matches!(cat.mood, Mood::Run | Mood::Pounce), "{:?}", cat.mood);
+    }
+
+    #[test]
+    fn a_loud_sound_cuts_the_other_acts_short() {
+        let mut cat = resting();
+        run(&mut cat, NEAR, 31.0);
+        cat.update(&BACK, DT);
+        run(&mut cat, NEAR, 1.0);
+        assert_eq!(cat.mood, Mood::Greet);
+        cat.update(&BANG, DT);
+        assert_eq!(cat.mood, Mood::Shock);
+        lasts(&mut cat, NEAR);
+        assert_eq!(cat.mood, Mood::Stand);
+        // Juga sisa kaget karena klik.
+        let mut cat = resting();
+        run(&mut cat, NEAR, 61.0);
+        cat.update(&CLICK, DT);
+        run(&mut cat, NEAR, 2.0);
+        cat.update(&BANG, DT);
+        assert!((lasts(&mut cat, NEAR) - 5.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn an_interrupted_act_is_over() {
+        for (mood, _) in ACTS {
+            for (volume, by) in [(true, Mood::Meow), (false, Mood::Roll)] {
+                let (mut cat, input) = acting(mood);
+                cat.update(&Input { volume, wheel: !volume, ..input }, DT);
+                assert_eq!(cat.mood, by, "{mood:?}");
+                lasts(&mut cat, input);
+                assert_eq!(cat.mood, Mood::Stand, "{mood:?}");
+            }
+        }
+        let (mut cat, _) = acting(Mood::Greet);
+        let end = drag(&mut cat, 400.0, 0.3);
+        assert_eq!(cat.mood, Mood::Drag);
+        run(&mut cat, Input { held: false, ..end }, 0.5);
+        assert_eq!(cat.mood, Mood::Stand);
+    }
+
+    #[test]
+    fn acts_come_before_everything_else_a_standing_cat_does() {
+        let mut cat = resting();
+        let busy = Input { cpu: 1.0, waiting: true, typed: true, sound: 0.2, ..NEAR };
+        run(&mut cat, busy, 15.0);
+        assert_eq!(cat.mood, Mood::Hot);
+        cat.update(&Input { away: 300.0, ..busy }, DT);
+        assert_eq!(cat.mood, Mood::Greet);
+        assert!((lasts(&mut cat, busy) - 3.6).abs() < 0.05);
+        assert_eq!(cat.mood, Mood::Hot);
+    }
+
+    #[test]
+    fn clicks_do_not_cut_an_act_short() {
+        for (mood, secs) in ACTS {
+            let (mut cat, input) = acting(mood);
+            run(&mut cat, input, 1.0);
+            let time = 1.0 + lasts(&mut cat, Input { left: true, ..input });
+            assert!((time - secs).abs() < 0.05, "{mood:?} {time}");
+        }
+    }
+
+    #[test]
+    fn a_click_during_an_act_is_not_answered_afterwards() {
+        let (mut cat, _) = acting(Mood::Greet);
+        run(&mut cat, NEAR, 3.5);
+        cat.update(&CLICK, DT);
+        assert_eq!(cat.mood, Mood::Greet);
+        lasts(&mut cat, NEAR);
+        assert_eq!(cat.mood, Mood::Stand);
+        // Klik yang justru memulai tingkahnya, lalu pointernya langsung pergi dan sampai.
+        let mut cat = resting();
+        cat.update(&Input { away: 300.0, ..CLICK }, DT);
+        assert_eq!(cat.mood, Mood::Greet);
+        cat.update(&at(95.0, 0.0), DT);
+        assert_eq!(cat.mood, Mood::Run);
+        lasts(&mut cat, at(95.0, 0.0));
+        assert_eq!(cat.mood, Mood::Stand);
+    }
+
+    #[test]
+    fn a_dizzy_cat_sulks_until_petted() {
+        let mut cat = recovered();
+        assert_eq!(cat.mood, Mood::Sulk);
+        assert!((lasts(&mut cat, NEAR) - 7.2).abs() < 0.05);
+
+        let mut cat = recovered();
+        run(&mut cat, NEAR, 1.0);
+        assert!(swing(&mut cat, 10.0, 40.0, 3.0, 2.0).contains(&Mood::Pet));
+        lasts(&mut cat, NEAR);
+        assert_eq!(cat.mood, Mood::Stand);
+    }
+
+    #[test]
+    fn petting_also_drops_a_sulk_that_is_still_waiting() {
+        // Digosok selagi pusing, jadi pusingnya selesai waktu dia sedang dielus.
+        let mut cat = resting();
+        swing(&mut cat, 70.0, 150.0, 8.0, 1.2);
+        assert_eq!(cat.mood, Mood::Dizzy);
+        let moods = swing(&mut cat, 10.0, 40.0, 3.0, 4.0);
+        assert!(moods.contains(&Mood::Pet) && !moods.contains(&Mood::Sulk));
+        lasts(&mut cat, NEAR);
+        assert_eq!(cat.mood, Mood::Stand);
+    }
+
+    #[test]
+    fn five_clicks_on_the_body_make_it_sulk() {
+        let sulks = |times, input| {
+            let mut cat = resting();
+            poke(&mut cat, times, input);
+            cat.mood == Mood::Sulk
+        };
+        assert!(sulks(5, POKE));
+        assert!(!sulks(4, POKE));
+        assert!(!sulks(5, CLICK), "dari 70 px");
+        let mut cat = resting();
+        for _ in 0..8 {
+            cat.update(&POKE, DT);
+            run(&mut cat, at(40.0, 0.0), 0.8);
+            assert_ne!(cat.mood, Mood::Sulk, "terlalu jarang");
+        }
+    }
+
+    #[test]
+    fn clicks_that_made_it_sulk_or_came_during_it_do_not_count_again() {
+        let sulking = || {
+            let mut cat = resting();
+            poke(&mut cat, 5, POKE);
+            assert_eq!(cat.mood, Mood::Sulk);
+            cat
+        };
+        let clicked_again = |cat: &mut Cat| {
+            let body = Input { x: cat.x + 40.0, y: cat.y, ..CLICK };
+            for i in 1..5 {
+                poke(cat, 1, body);
+                assert_ne!(cat.mood, Mood::Sulk, "klik ke-{i}");
+            }
+            poke(cat, 1, body);
+            assert_eq!(cat.mood, Mood::Sulk);
+        };
+        let mut cat = sulking();
+        while cat.mood == Mood::Sulk {
+            poke(&mut cat, 1, POKE);
+        }
+        clicked_again(&mut cat);
+        // Ngambeknya terpotong, jadi lima klik yang tadi masih baru.
+        let mut cat = sulking();
+        run(&mut cat, FAR, 0.1);
+        assert_eq!(cat.mood, Mood::Run);
+        clicked_again(&mut cat);
+    }
+
+    #[test]
+    fn eats_only_when_plugged_in_while_low() {
+        let mut cat = resting();
+        run(&mut cat, LOW, 1.0);
+        assert_eq!(cat.mood, Mood::Stand);
+        cat.update(&CHARGING, DT);
+        assert_eq!(cat.mood, Mood::Eat);
+        assert!((lasts(&mut cat, CHARGING) - 4.8).abs() < 0.05);
+
+        let mut cat = resting();
+        run(&mut cat, NEAR, 1.0);
+        cat.update(&Input { plugged: true, ..NEAR }, DT);
+        assert_eq!(cat.mood, Mood::Stand, "tidak lapar");
+        let mut cat = resting();
+        cat.update(&CHARGING, DT);
+        assert_eq!(cat.mood, Mood::Stand, "sudah dicas sejak awal");
+    }
+
+    #[test]
+    fn gloats_after_some_successful_pounces() {
+        let cats: Vec<_> = (1..).filter_map(pounced).take(60).collect();
+        let smug = cats.iter().filter(|cat| cat.mood == Mood::Smug).count();
+        assert!((10..=30).contains(&smug), "{smug} dari 60");
+        // Lompatannya paling jauh 300 px, jadi pointer sejauh ini tidak kena.
+        for seed in 1..=300 {
+            let mut cat = provoke(seed, 4.0, 900.0, 0.0);
+            if cat.mood == Mood::Pounce {
+                lasts(&mut cat, FAR);
+                lasts(&mut cat, FAR);
+                assert_eq!(cat.mood, Mood::Stand);
+            }
+        }
+    }
+
+    #[test]
+    fn sticks_its_tongue_out_after_a_long_dance() {
+        let after = |secs: f32, end: Input| {
+            let mut cat = resting();
+            run(&mut cat, SONG, 5.0 + secs);
+            run(&mut cat, end, 2.1);
+            cat.mood
+        };
+        assert_eq!(after(21.0, NEAR), Mood::Goofy);
+        assert_eq!(after(10.0, NEAR), Mood::Stand);
+        assert_eq!(after(21.0, SONG), Mood::Dance);
+        // Lagunya panjang, tapi yang dilakukan kucing ikut ngetik.
+        let mut cat = resting();
+        run(&mut cat, Input { sound: 0.2, ..TYPING }, 30.0);
+        run(&mut cat, TYPING, 2.1);
+        assert_eq!(cat.mood, Mood::Type);
+        // Dua joget pendek tidak dijumlahkan.
+        let mut cat = resting();
+        for _ in 0..2 {
+            run(&mut cat, SONG, 17.0);
+            run(&mut cat, NEAR, 5.0);
+            assert!(cat.mood != Mood::Goofy);
+        }
+    }
+
+    #[test]
+    fn a_song_it_may_no_longer_hear_has_not_ended() {
+        let mut cat = resting();
+        run(&mut cat, SONG, 27.0);
+        assert_eq!(cat.mood, Mood::Dance);
+        cat.restart_hush();
+        assert!(stays_calm(&mut cat, NEAR));
+    }
+
+    #[test]
+    fn wonders_when_long_typing_stops() {
+        let mut cat = resting();
+        run(&mut cat, TYPING, 21.0);
+        run(&mut cat, NEAR, 1.9);
+        assert_eq!(cat.mood, Mood::Type);
+        run(&mut cat, NEAR, 0.2);
+        assert_eq!(cat.mood, Mood::Huh);
+        assert!((lasts(&mut cat, NEAR) - 5.9).abs() < 0.1);
+
+        let again = |cat: &mut Cat| {
+            run(cat, TYPING, 21.0);
+            run(cat, NEAR, 2.1);
+            cat.mood
+        };
+        run(&mut cat, NEAR, 200.0);
+        assert_eq!(again(&mut cat), Mood::Stand, "belum 5 menit");
+        run(&mut cat, NEAR, 100.0);
+        assert_eq!(again(&mut cat), Mood::Huh);
+
+        let mut cat = resting();
+        run(&mut cat, TYPING, 10.0);
+        run(&mut cat, NEAR, 2.1);
+        assert_eq!(cat.mood, Mood::Stand, "ngetiknya sebentar");
+        for mouse in [at(75.0, 0.0), CLICK, Input { wheel: true, ..NEAR }] {
+            let mut cat = resting();
+            run(&mut cat, TYPING, 21.0);
+            cat.update(&mouse, DT);
+            for _ in 0..600 {
+                cat.update(&Input { left: false, wheel: false, ..mouse }, DT);
+                assert_ne!(cat.mood, Mood::Huh);
+            }
+        }
+    }
+
+    #[test]
+    fn a_sudden_loud_sound_sends_it_flying() {
+        let after = |quiet: f32, soft: f32| {
+            let mut cat = resting();
+            run(&mut cat, SONG, 0.1);
+            run(&mut cat, NEAR, quiet);
+            run(&mut cat, SONG, soft);
+            cat.update(&BANG, DT);
+            cat.mood
+        };
+        assert_eq!(after(31.0, 0.0), Mood::Shock);
+        assert_eq!(after(31.0, 0.2), Mood::Shock);
+        assert_ne!(after(31.0, 1.0), Mood::Shock, "pelan dulu");
+        assert_ne!(after(10.0, 0.0), Mood::Shock, "belum hening");
+        let mut cat = resting();
+        run(&mut cat, NEAR, 29.0);
+        run(&mut cat, BANG, 2.0);
+        assert_ne!(cat.mood, Mood::Shock, "aplikasi baru dibuka");
+
+        let (mut cat, _) = acting(Mood::Shock);
+        run(&mut cat, NEAR, 60.0);
+        run(&mut cat, BANG, 0.1);
+        assert_ne!(cat.mood, Mood::Shock, "belum 2 menit");
+        run(&mut cat, NEAR, 61.0);
+        cat.update(&BANG, DT);
+        assert_eq!(cat.mood, Mood::Shock);
+    }
+
+    #[test]
+    fn a_loud_sound_is_dropped_when_something_more_important_is_showing() {
+        let mut cat = resting();
+        run(&mut cat, NEAR, 30.8);
+        cat.update(&Input { wheel: true, ..NEAR }, DT);
+        run(&mut cat, NEAR, 0.3);
+        for _ in 0..60 {
+            cat.update(&BANG, DT);
+            assert_ne!(cat.mood, Mood::Shock);
+        }
+        // Yang tidak tampil tidak menghabiskan jatah 2 menitnya.
+        run(&mut cat, NEAR, 31.0);
+        cat.update(&BANG, DT);
+        assert_eq!(cat.mood, Mood::Shock);
+    }
+
+    /// Tidak bertingkah sama sekali selama 15 detik.
+    fn stays_calm(cat: &mut Cat, input: Input) -> bool {
+        (0..(15.0 / DT) as u32).all(|_| {
+            cat.update(&input, DT);
+            !cat.acting()
+        })
+    }
+
+    #[test]
+    fn a_hidden_cat_does_not_finish_its_act_later() {
+        for (mood, _) in ACTS {
+            let (mut cat, input) = acting(mood);
+            cat.forget();
+            cat.update(&input, DT);
+            assert_eq!(cat.mood, Mood::Stand);
+            assert!(stays_calm(&mut cat, input), "{mood:?}");
+        }
+    }
+
+    #[test]
+    fn a_hidden_cat_forgets_what_would_have_caused_an_act() {
+        let hour_ago: [(&str, fn(&mut Cat)); 4] = [
+            ("sapaan yang menunggu", |cat| cat.update(&Input { away: 300.0, ..FAR }, DT)),
+            ("pusing", |cat| drop(swing(cat, 70.0, 150.0, 8.0, 1.2))),
+            ("joget", |cat| run(cat, SONG, 27.0)),
+            ("ngetik", |cat| run(cat, TYPING, 21.0)),
+        ];
+        for (name, happened) in hour_ago {
+            let mut cat = resting();
+            happened(&mut cat);
+            cat.forget();
+            let input = at(cat.x + 70.0, cat.y);
+            assert!(stays_calm(&mut cat, input), "{name}");
+        }
+    }
+
+    #[test]
+    fn locking_the_screen_during_a_greeting_does_not_spoil_the_next_one() {
+        let (mut cat, _) = acting(Mood::Greet);
+        run(&mut cat, NEAR, 2.0);
+        cat.forget();
+        cat.update(&BACK, DT);
+        assert_eq!(cat.mood, Mood::Greet);
+        assert!((lasts(&mut cat, NEAR) - 3.6).abs() < 0.05);
+    }
+
+    #[test]
+    fn a_cat_that_was_never_shown_still_greets() {
+        let mut cat = resting();
+        cat.greet();
+        cat.forget();
+        cat.update(&NEAR, DT);
+        assert_eq!(cat.mood, Mood::Greet);
+    }
+
+    #[test]
+    fn a_cat_that_slept_behind_the_lock_screen_still_wakes_up_first() {
+        let mut cat = resting();
+        run(&mut cat, NEAR, 61.0);
+        cat.forget();
+        cat.update(&BACK, DT);
+        assert_eq!(cat.mood, Mood::Stretch);
+        lasts(&mut cat, NEAR);
+        assert_eq!(cat.mood, Mood::Greet);
+    }
+
+    #[test]
+    fn only_silence_it_really_heard_counts_as_a_hush() {
+        for deaf in [Cat::forget, Cat::restart_hush] {
+            let mut cat = resting();
+            run(&mut cat, NEAR, 40.0);
+            deaf(&mut cat);
+            run(&mut cat, BANG, 0.5);
+            assert_ne!(cat.mood, Mood::Shock);
+            run(&mut cat, NEAR, 29.0);
+            run(&mut cat, BANG, 0.5);
+            assert_ne!(cat.mood, Mood::Shock);
+            run(&mut cat, NEAR, 31.0);
+            cat.update(&BANG, DT);
+            assert_eq!(cat.mood, Mood::Shock);
+        }
+    }
+
+    #[test]
+    fn restarting_the_hush_leaves_acts_and_wishes_alone() {
+        let (mut cat, _) = acting(Mood::Greet);
+        cat.restart_hush();
+        assert!((lasts(&mut cat, NEAR) - 3.6).abs() < 0.05);
+        cat.update(&Input { away: 300.0, wheel: true, ..NEAR }, DT);
+        cat.restart_hush();
+        lasts(&mut cat, NEAR);
+        assert_eq!(cat.mood, Mood::Greet);
+    }
+
+    #[test]
+    fn acts_are_never_mirrored_and_use_all_their_pictures() {
+        use poses::*;
+        let pictures = [SHOCK..CURIOUS, GREET..SULK, SULK..HUNGRY, EAT..SMUG, SMUG..GOOFY, GOOFY..HUH, HUH..BEG];
+        for ((mood, _), pictures) in ACTS.into_iter().zip(pictures) {
+            let (mut cat, input) = acting(mood);
+            // Pointer pindah ke kiri, jadi kucing yang berdiri di sini akan dicermin.
+            let left = at(2.0 * cat.x - input.x, 0.0);
+            let mut seen = Vec::new();
+            while cat.mood == mood {
+                let view = cat.view();
+                assert!(!view.flip && view.overlay.is_none(), "{mood:?}");
+                seen.push(view.index);
+                cat.update(&left, DT);
+            }
+            run(&mut cat, left, 0.5);
+            assert!(cat.view().flip);
+            seen.dedup();
+            assert_eq!(seen, pictures.collect::<Vec<_>>(), "{mood:?}");
+        }
+    }
+
+    // Tingkah selagi duduk
+
+    const SITTING: [(Mood, f32); 5] =
+        [(Mood::Beg, 6.0), (Mood::Hungry, 4.8), (Mood::Close, 5.4), (Mood::Tail, 7.2), (Mood::Wink, 1.8)];
+    const WATCHED: Input = Input { closeups: true, ..NEAR };
+
+    /// Jalan `secs` detik dengan langkah 0,1 detik. Hasilnya tingkah yang baru mulai dan kapan.
+    fn starts(cat: &mut Cat, input: Input, secs: f32) -> Vec<(Mood, f64)> {
+        let mut seen = Vec::new();
+        for _ in 0..(secs * 10.0).round() as u32 {
+            let before = cat.mood;
+            cat.update(&input, 0.1);
+            if cat.mood != before {
+                seen.push((cat.mood, cat.now));
+            }
+        }
+        seen
+    }
+
+    fn times(seen: &[(Mood, f64)], mood: Mood) -> Vec<f64> {
+        seen.iter().filter(|(m, _)| *m == mood).map(|(_, at)| *at).collect()
+    }
+
+    /// Satu klik, jadi duduknya mulai dari awal, lalu jalan `secs` detik.
+    fn sit_again(cat: &mut Cat, input: Input, secs: f32) -> Vec<(Mood, f64)> {
+        cat.update(&Input { left: true, ..input }, 0.1);
+        starts(cat, input, secs)
+    }
+
+    /// Kucing duduk yang baru mulai `mood`, dan input yang membuatnya begitu.
+    fn during(mood: Mood) -> (Cat, Input) {
+        let mut cat = resting();
+        let input = match mood {
+            Mood::Hungry => LOW,
+            Mood::Close => WATCHED,
+            _ => NEAR,
+        };
+        run(&mut cat, NEAR, 3.1);
+        match mood {
+            Mood::Beg => cat.begged = f64::NEG_INFINITY,
+            Mood::Close => cat.close_due = true,
+            Mood::Tail => cat.next[0] = cat.now,
+            Mood::Wink => cat.next[1] = cat.now,
+            _ => {}
+        }
+        cat.update(&input, DT);
+        assert_eq!(cat.mood, mood);
+        (cat, input)
+    }
+
+    #[test]
+    fn begs_after_half_an_hour_without_petting() {
+        let mut cat = resting();
+        assert!(times(&starts(&mut cat, NEAR, 1780.0), Mood::Beg).is_empty());
+        let seen = sit_again(&mut cat, NEAR, 18.8);
+        assert!(times(&seen, Mood::Beg).is_empty() && sitting(cat.mood), "1799 detik");
+        let seen = starts(&mut cat, NEAR, 2.0);
+        assert!((times(&seen, Mood::Beg)[0] - 1800.0).abs() < 0.2);
+        // Diulang setengah jam kemudian.
+        assert!(times(&starts(&mut cat, NEAR, 1770.0), Mood::Beg).is_empty());
+        assert_eq!(times(&sit_again(&mut cat, NEAR, 40.0), Mood::Beg).len(), 1);
+
+        // Dielus mengulang hitungan.
+        let mut cat = resting();
+        starts(&mut cat, NEAR, 1000.0);
+        assert!(swing(&mut cat, 10.0, 40.0, 3.0, 3.0).contains(&Mood::Pet));
+        let petted = cat.now;
+        assert!(times(&starts(&mut cat, NEAR, 1700.0), Mood::Beg).is_empty());
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            seen.extend(sit_again(&mut cat, NEAR, 40.0));
+        }
+        let begged = times(&seen, Mood::Beg);
+        assert!(begged.len() == 1 && begged[0] - petted >= 1798.0, "{begged:?}");
+    }
+
+    #[test]
+    fn a_low_battery_makes_it_hungry_every_two_minutes() {
+        let mut cat = resting();
+        run(&mut cat, LOW, 3.1);
+        assert_eq!(cat.mood, Mood::Hungry);
+        assert!((lasts(&mut cat, LOW) - 4.7).abs() < 0.05);
+        let mut hungry = vec![3.0];
+        for _ in 0..20 {
+            hungry.extend(times(&sit_again(&mut cat, LOW, 30.0), Mood::Hungry));
+        }
+        assert!(hungry.len() >= 4, "{hungry:?}");
+        assert!(hungry.windows(2).all(|w| (119.9..155.0).contains(&(w[1] - w[0]))), "{hungry:?}");
+
+        let mut cat = resting();
+        for _ in 0..10 {
+            let seen = sit_again(&mut cat, CHARGING, 30.0);
+            assert!(times(&seen, Mood::Hungry).is_empty());
+        }
+        // Dicas selagi lapar, langsung makan.
+        let (mut cat, _) = during(Mood::Hungry);
+        cat.update(&CHARGING, DT);
+        assert_eq!(cat.mood, Mood::Eat);
+    }
+
+    #[test]
+    fn comes_close_at_most_once_per_rest() {
+        let (mut cat, mut total) = (resting(), 0);
+        for _ in 0..60 {
+            let from = cat.now;
+            let close = times(&sit_again(&mut cat, WATCHED, 660.0), Mood::Close);
+            assert!(close.len() <= 1, "{close:?}");
+            assert!(close.iter().all(|at| at - from >= 20.0), "{close:?}");
+            total += close.len();
+        }
+        assert!((10..=30).contains(&total), "{total} dari 60");
+    }
+
+    #[test]
+    fn comes_close_at_most_every_ten_minutes() {
+        let (mut cat, mut close) = (resting(), Vec::new());
+        for _ in 0..200 {
+            close.extend(times(&sit_again(&mut cat, WATCHED, 40.0), Mood::Close));
+        }
+        assert!(close.len() >= 5, "{close:?}");
+        assert!(close.windows(2).all(|w| w[1] - w[0] >= 600.0), "{close:?}");
+    }
+
+    #[test]
+    fn counts_its_20_seconds_from_the_last_input_of_any_kind() {
+        // Gerakan kecil dan satu ketikan tidak mengulang duduknya, tapi mengulang hitungan 20 detik.
+        for poke in [at(71.0, 0.0), Input { typed: true, ..NEAR }] {
+            let mut tried = 0;
+            for seed in 1..=60 {
+                let mut cat = Cat::new(0.0, 0.0, seed);
+                run(&mut cat, WATCHED, 15.0);
+                let still = Input { closeups: true, typed: false, ..poke };
+                cat.update(&Input { closeups: true, ..poke }, DT);
+                let seen = starts(&mut cat, still, 45.0);
+                if let Some(at) = times(&seen, Mood::Close).first() {
+                    assert!(*at >= 34.9, "{at}");
+                    tried += 1;
+                }
+            }
+            assert!(tried > 5, "{tried}");
+        }
+    }
+
+    #[test]
+    fn any_input_ends_the_closeup_at_once() {
+        let inputs = [
+            at(71.0, 0.0),
+            CLICK,
+            Input { right: true, ..NEAR },
+            Input { wheel: true, ..NEAR },
+            Input { typed: true, ..NEAR },
+            Input { volume: true, ..NEAR },
+            Input { held: true, ..NEAR },
+            // Tombol tengah dan semacamnya cuma ketahuan dari jam input Windows.
+            Input { away: 25.0, ..NEAR },
+        ];
+        for (i, input) in inputs.into_iter().enumerate() {
+            let (mut cat, _) = during(Mood::Close);
+            run(&mut cat, WATCHED, 1.0);
+            assert_eq!(cat.mood, Mood::Close);
+            cat.update(&Input { closeups: true, ..input }, DT);
+            assert_ne!(cat.mood, Mood::Close, "input {i}");
+            assert!(times(&starts(&mut cat, WATCHED, 60.0), Mood::Close).is_empty(), "input {i}");
+        }
+    }
+
+    #[test]
+    fn closeups_can_be_turned_off() {
+        let mut cat = resting();
+        for _ in 0..60 {
+            assert!(times(&sit_again(&mut cat, NEAR, 660.0), Mood::Close).is_empty());
+        }
+        let (mut cat, _) = during(Mood::Close);
+        cat.update(&NEAR, DT);
+        assert_ne!(cat.mood, Mood::Close);
+    }
+
+    #[test]
+    fn a_lost_draw_is_not_repeated_after_an_input_in_the_same_rest() {
+        let (mut lost, moved) = (0, Input { closeups: true, ..at(71.0, 0.0) });
+        for seed in 1..=60 {
+            let mut cat = Cat::new(0.0, 0.0, seed);
+            if times(&starts(&mut cat, WATCHED, 23.0), Mood::Close).is_empty() && !cat.close_due {
+                lost += 1;
+                // Gerakan kecil tidak mengulang duduknya. Detik 43 sudah 20 detik lagi tanpa input.
+                assert!(times(&starts(&mut cat, moved, 30.0), Mood::Close).is_empty(), "undian {seed}");
+            }
+        }
+        assert!(lost > 20, "{lost}");
+    }
+
+    #[test]
+    fn hiding_restarts_the_20_seconds() {
+        let mut close = Vec::new();
+        for seed in 1..=60 {
+            let mut cat = Cat::new(0.0, 0.0, seed);
+            starts(&mut cat, WATCHED, 15.0);
+            // Tanpa tingkah, duduknya tidak mulai lagi, jadi yang diuji cuma hitungannya.
+            cat.mood = Mood::Sit;
+            cat.forget();
+            assert_eq!(cat.mood, Mood::Sit);
+            close.extend(times(&starts(&mut cat, WATCHED, 45.0), Mood::Close));
+        }
+        assert!(close.len() > 5 && close.iter().all(|at| *at >= 34.9), "{close:?}");
+    }
+
+    #[test]
+    fn hiding_drops_a_draw_that_was_won() {
+        // Mandi tidak diakhiri `forget`, jadi duduknya masih yang sama.
+        let mut cat = busy_when_the_draw_wins(2);
+        assert_eq!(cat.mood, Mood::Groom);
+        cat.forget();
+        assert_eq!(cat.mood, Mood::Groom);
+        assert!(times(&starts(&mut cat, WATCHED, 60.0), Mood::Close).is_empty());
+    }
+
+    /// Duduk 20 detik dengan `ANTICS` nomor `antic` mulai tepat sebelumnya, di kucing yang undiannya menang.
+    fn busy_when_the_draw_wins(antic: usize) -> Cat {
+        (1..100)
+            .find_map(|seed| {
+                let mut cat = Cat::new(0.0, 0.0, seed);
+                run(&mut cat, WATCHED, 18.0);
+                (cat.next, cat.mood) = ([f64::INFINITY; 5], Mood::Sit);
+                cat.next[antic] = cat.now;
+                run(&mut cat, WATCHED, 2.5);
+                (cat.mood == ANTICS[antic].0 && cat.close_due).then_some(cat)
+            })
+            .expect("undiannya tidak pernah menang")
+    }
+
+    #[test]
+    fn a_draw_won_during_another_act_waits_for_it() {
+        let mut cat = busy_when_the_draw_wins(0);
+        lasts(&mut cat, WATCHED);
+        assert_eq!(cat.mood, Mood::Close);
+        // Ada input selagi menunggu, batal.
+        let mut cat = busy_when_the_draw_wins(0);
+        cat.update(&Input { closeups: true, ..at(71.0, 0.0) }, DT);
+        assert_eq!(cat.mood, Mood::Tail);
+        let seen = starts(&mut cat, Input { closeups: true, ..at(71.0, 0.0) }, 60.0);
+        assert!(times(&seen, Mood::Close).is_empty());
+    }
+
+    #[test]
+    fn a_new_size_does_not_restart_the_long_waits() {
+        let mut cat = resting();
+        starts(&mut cat, NEAR, 1000.0);
+        let mut cat = cat.moved_to(0.0, 0.0);
+        assert!(times(&starts(&mut cat, NEAR, 780.0), Mood::Beg).is_empty());
+        assert_eq!(times(&sit_again(&mut cat, NEAR, 40.0), Mood::Beg).len(), 1);
+
+        let mut cat = during(Mood::Hungry).0.moved_to(0.0, 0.0);
+        assert!(times(&starts(&mut cat, LOW, 40.0), Mood::Hungry).is_empty());
+        assert!(times(&sit_again(&mut cat, LOW, 70.0), Mood::Hungry).is_empty());
+        assert_eq!(times(&sit_again(&mut cat, LOW, 40.0), Mood::Hungry).len(), 1);
+
+        let mut cat = during(Mood::Close).0.moved_to(0.0, 0.0);
+        let mut close = Vec::new();
+        for _ in 0..40 {
+            close.extend(times(&sit_again(&mut cat, WATCHED, 40.0), Mood::Close));
+        }
+        assert!(!close.is_empty() && close.iter().all(|at| *at >= 599.0), "{close:?}");
+
+        let mut cat = acting(Mood::Shock).0.moved_to(0.0, 0.0);
+        run(&mut cat, NEAR, 31.0);
+        cat.update(&BANG, DT);
+        assert_ne!(cat.mood, Mood::Shock);
+        run(&mut cat, NEAR, 90.0);
+        cat.update(&BANG, DT);
+        assert_eq!(cat.mood, Mood::Shock);
+
+        let mut cat = acting(Mood::Huh).0.moved_to(0.0, 0.0);
+        run(&mut cat, TYPING, 21.0);
+        assert!(times(&starts(&mut cat, NEAR, 5.0), Mood::Huh).is_empty());
+    }
+
+    #[test]
+    fn a_new_size_leaves_the_cat_standing_without_a_greeting() {
+        let (cat, _) = acting(Mood::Greet);
+        let mut cat = cat.moved_to(5.0, 6.0);
+        assert_eq!((cat.x, cat.y, cat.mood), (5.0, 6.0, Mood::Stand));
+        let input = at(75.0, 6.0);
+        run(&mut cat, input, 2.9);
+        assert_eq!(cat.mood, Mood::Stand);
+        run(&mut cat, input, 0.2);
+        assert!(sitting(cat.mood), "{:?}", cat.mood);
+        assert!(times(&starts(&mut cat, input, 15.0), Mood::Greet).is_empty());
+    }
+
+    #[test]
+    fn chases_its_tail_and_winks_at_random() {
+        let (mut cat, mut seen) = (resting(), Vec::new());
+        for _ in 0..40 {
+            seen.extend(sit_again(&mut cat, NEAR, 44.0));
+        }
+        assert!(!times(&seen, Mood::Tail).is_empty() && !times(&seen, Mood::Wink).is_empty());
+    }
+
+    #[test]
+    fn a_resting_act_finishes_before_the_cat_gets_drowsy() {
+        let mut cat = resting();
+        run(&mut cat, NEAR, 10.0);
+        cat.next = [f64::INFINITY; 5];
+        run(&mut cat, NEAR, 33.9);
+        cat.next[0] = cat.now;
+        cat.update(&NEAR, DT);
+        assert_eq!(cat.mood, Mood::Tail);
+        assert!((lasts(&mut cat, NEAR) - 7.2).abs() < 0.05);
+        assert_eq!(cat.mood, Mood::Drowsy);
+        // Hitungan menuju tidur tidak diulang: 60 detik dari awal.
+        run(&mut cat, NEAR, 8.7);
+        assert_eq!(cat.mood, Mood::Drowsy);
+        run(&mut cat, NEAR, 0.5);
+        assert_eq!(cat.mood, Mood::Sleep);
+    }
+
+    #[test]
+    fn resting_acts_play_their_own_time_without_being_cut_by_small_antics() {
+        for (mood, secs) in SITTING {
+            let (mut cat, input) = during(mood);
+            assert!(cat.acting() && !cat.busy(), "{mood:?}");
+            // Semua yang lain dibuat jatuh tempo.
+            cat.next = [cat.now; 5];
+            cat.begged = f64::NEG_INFINITY;
+            let time = lasts(&mut cat, input);
+            assert!((time - secs).abs() < 0.05, "{mood:?} {time}");
+        }
+    }
+
+    #[test]
+    fn resting_acts_due_together_start_in_priority_order() {
+        let mut cat = resting();
+        run(&mut cat, NEAR, 3.1);
+        let input = Input { closeups: true, ..LOW };
+        (cat.next, cat.begged, cat.close_due, cat.mood) = ([cat.now; 5], f64::NEG_INFINITY, true, Mood::Sit);
+        let order: Vec<_> = starts(&mut cat, input, 26.0).into_iter().map(|(mood, _)| mood).take(5).collect();
+        assert_eq!(order, SITTING.map(|(mood, _)| mood));
+    }
+
+    #[test]
+    fn anything_from_standing_up_ends_a_resting_act_for_good() {
+        for (mood, _) in SITTING {
+            for by in [Input { wheel: true, ..NEAR }, FAR, Input { waiting: true, ..NEAR }] {
+                let (mut cat, input) = during(mood);
+                run(&mut cat, by, 0.5);
+                assert!(cat.mood < Mood::Stand, "{mood:?} {:?}", cat.mood);
+                run(&mut cat, by, 2.0);
+                let near = Input { x: cat.x + 70.0, waiting: false, wheel: false, ..input };
+                let seen = starts(&mut cat, near, 20.0);
+                assert!(times(&seen, mood).is_empty(), "{mood:?} dilanjutkan");
+            }
+        }
+    }
+
+    #[test]
+    fn a_click_during_a_resting_act_is_answered() {
+        for (mood, _) in SITTING {
+            let (mut cat, input) = during(mood);
+            cat.update(&Input { left: true, ..input }, DT);
+            assert_eq!(cat.mood, Mood::Swat, "{mood:?}");
+            assert!((lasts(&mut cat, input) - 0.3).abs() < 0.05);
+        }
+    }
+
+    #[test]
+    fn a_hidden_cat_drops_its_resting_act() {
+        for (mood, _) in SITTING {
+            let (mut cat, input) = during(mood);
+            cat.forget();
+            cat.update(&input, DT);
+            assert!(!cat.acting(), "{mood:?}");
+            assert!(times(&starts(&mut cat, input, 10.0), mood).is_empty(), "{mood:?}");
+        }
+        // Hitungan menuju tidur tetap jalan, dan yang tidur tetap tidur.
+        let (mut cat, _) = during(Mood::Tail);
+        cat.forget();
+        run(&mut cat, NEAR, 57.0);
+        assert_eq!(cat.mood, Mood::Sleep);
+        cat.forget();
+        cat.update(&NEAR, DT);
+        assert_eq!(cat.mood, Mood::Sleep);
+    }
+
+    #[test]
+    fn resting_acts_use_all_their_pictures_and_are_never_mirrored() {
+        use poses::*;
+        let pictures = [BEG..TAIL, HUNGRY..EAT, CLOSE..COUNT, TAIL..WINK, WINK..CLOSE];
+        for ((mood, _), pictures) in SITTING.into_iter().zip(pictures) {
+            let (mut cat, input) = during(mood);
+            cat.dir = 12;
+            let mut seen = Vec::new();
+            while cat.mood == mood {
+                let view = cat.view();
+                assert!(!view.flip && view.overlay.is_none(), "{mood:?}");
+                seen.push(view.index);
+                cat.update(&input, DT);
+            }
+            seen.dedup();
+            // Lapar dua putaran.
+            let rounds = if mood == Mood::Hungry { 2 } else { 1 };
+            assert_eq!(seen, pictures.collect::<Vec<_>>().repeat(rounds), "{mood:?}");
+        }
+    }
+
     // Prioritas dan lainnya
 
     #[test]
@@ -1510,7 +2823,7 @@ mod tests {
             let mut cat = resting();
             cat.mood = mood;
             let mut seen = std::collections::BTreeSet::new();
-            for tick in 0..400 {
+            for tick in 0..500 {
                 cat.now = f64::from(tick) * 0.01;
                 let index = cat.view().index;
                 assert!((from..to).contains(&index), "{mood:?} menampilkan {index}");

@@ -1,4 +1,4 @@
-//! Setting milik user di registry: warna bulu, ukuran, joget, dan jalan otomatis.
+//! Setting milik user di registry: warna bulu, ukuran, joget, nempel ke layar, dan jalan otomatis.
 
 use crate::sprites::{FURS, SIDES};
 use std::ptr::null_mut;
@@ -22,6 +22,7 @@ const RUN: PCWSTR = w!("Software\\MeongklikTes2");
 const FUR: PCWSTR = w!("Warna");
 const SIZE: PCWSTR = w!("Ukuran");
 const DANCE: PCWSTR = w!("Joget");
+const CLOSE: PCWSTR = w!("Nempel");
 const NAME: PCWSTR = w!("Meongklik");
 
 /// Kosong kalau belum pernah disimpan atau jenis nilainya salah.
@@ -72,6 +73,15 @@ pub fn save_dances(on: bool) {
     save_number(DANCE, on.into());
 }
 
+/// Boleh nempel ke layar. Menyala sampai user mematikannya.
+pub fn closeups() -> bool {
+    number(APP, CLOSE) != Some(0)
+}
+
+pub fn save_closeups(on: bool) {
+    save_number(CLOSE, on.into());
+}
+
 /// Buka kucingnya saja, tanpa jendela setting.
 pub const SILENT: &str = "--diam";
 
@@ -106,9 +116,29 @@ pub fn set_runs_at_startup(on: bool) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+    use std::sync::{LockResult, Mutex, MutexGuard};
     use windows_sys::Win32::System::Registry::RegDeleteTreeW;
+
+    static BUSY: Mutex<()> = Mutex::new(());
+
+    /// Dipegang tes yang menyimpan pilihan, supaya tidak saling menimpa. Pilihannya kosong di awal dan di akhir.
+    pub struct Alone {
+        _lock: LockResult<MutexGuard<'static, ()>>,
+    }
+
+    pub fn alone() -> Alone {
+        let alone = Alone { _lock: BUSY.lock() };
+        forget(APP);
+        alone
+    }
+
+    impl Drop for Alone {
+        fn drop(&mut self) {
+            forget(APP);
+        }
+    }
 
     fn write(key: PCWSTR, name: PCWSTR, kind: u32, bytes: &[u8]) {
         // SAFETY: `bytes` hidup selama panggilan.
@@ -123,7 +153,7 @@ mod tests {
 
     #[test]
     fn choices_are_remembered_and_broken_values_mean_the_default() {
-        forget(APP);
+        let _alone = alone();
         assert_eq!((fur(), size(), dances()), (0, 1, true), "belum pernah disimpan");
         for i in 0..SIDES.len() {
             save_size(i);
@@ -143,7 +173,16 @@ mod tests {
         assert_eq!(fur(), 0, "nomor warna yang tidak ada");
         write(APP, FUR, REG_SZ, b"3\0\0\0");
         assert_eq!(fur(), 0, "jenis nilainya salah");
-        forget(APP);
+    }
+
+    #[test]
+    fn closeups_are_on_until_turned_off() {
+        let _alone = alone();
+        assert!(closeups(), "belum pernah disimpan");
+        for on in [false, true] {
+            save_closeups(on);
+            assert_eq!((closeups(), dances()), (on, true));
+        }
     }
 
     #[test]

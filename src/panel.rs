@@ -3,7 +3,7 @@
 //! Tombolnya tetap tombol Windows, supaya keyboard dan pembaca layar jalan. Cuma gambarnya yang diganti.
 
 use crate::{
-    Choices, MENU_DANCE, MENU_FUR, MENU_PAUSE, MENU_QUIT, MENU_SIZE, MENU_STARTUP,
+    Choices, MENU_CLOSE, MENU_DANCE, MENU_FUR, MENU_PAUSE, MENU_QUIT, MENU_SIZE, MENU_STARTUP,
     fluffy::{Area, Canvas, grow, mix, rounded},
     pointer, poses,
     settings,
@@ -47,10 +47,10 @@ use windows_sys::{
 
 /// Ukuran jendela dan isinya dalam satuan dialog, jadi ikut membesar di layar yang rapat.
 const WIDTH: i16 = 250;
-const HEIGHT: i16 = 268;
+const HEIGHT: i16 = 288;
 /// Tempat kucing contoh.
 const HERO: [i16; 4] = [0, 0, WIDTH, 90];
-const CARDS: [[i16; 4]; 2] = [[11, 92, 228, 52], [11, 152, 228, 4 * ROW]];
+const CARDS: [[i16; 4]; 2] = [[11, 92, 228, 52], [11, 152, 228, 5 * ROW]];
 const ROW: i16 = 20;
 /// Alas pilihan ukuran.
 const SIZES: [i16; 4] = [105, 155, 126, 14];
@@ -173,13 +173,14 @@ fn items() -> Vec<Item> {
         radio(MENU_SIZE + i as usize, text, i == 0, [x + width / 3 * i, y, width / 3 - 1, height])
     }));
     items.push(switch(MENU_DANCE, "Joget pas ada musik", 1));
-    items.push(switch(MENU_STARTUP, "Jalan saat Windows nyala", 2));
+    items.push(switch(MENU_CLOSE, "Nempel ke layar", 2));
+    items.push(switch(MENU_STARTUP, "Jalan saat Windows nyala", 3));
     // Setelah tab: pintasannya, dengan warna yang lebih redup.
-    items.push(switch(MENU_PAUSE, "Jeda, sembunyikan kucing\tCtrl+Alt+K", 3));
+    items.push(switch(MENU_PAUSE, "Jeda, sembunyikan kucing\tCtrl+Alt+K", 4));
     let hint = "Boleh ditutup, kucingnya tetap jalan. Buka lagi dari ikon kucing di dekat jam.";
-    items.push(Item { id: HINT, ..label(hint, [13, 242, 152, 18]) });
+    items.push(Item { id: HINT, ..label(hint, [13, 262, 152, 18]) });
     let style = BS_PUSHBUTTON | (WS_TABSTOP | WS_GROUP) as i32;
-    items.push(Item { id: MENU_QUIT, class: BUTTON, style, text: "Matikan kucing", area: [173, 242, 66, 16] });
+    items.push(Item { id: MENU_QUIT, class: BUTTON, style, text: "Matikan kucing", area: [173, 262, 66, 16] });
     items
 }
 
@@ -267,7 +268,12 @@ fn show(window: HWND, choices: &Choices) {
         for (first, count, on) in [(MENU_FUR, FURS.len(), choices.fur), (MENU_SIZE, SIDES.len(), choices.size)] {
             CheckRadioButton(window, first as i32, (first + count - 1) as i32, (first + on) as i32);
         }
-        for (id, on) in [(MENU_PAUSE, choices.paused), (MENU_DANCE, choices.dances), (MENU_STARTUP, choices.startup)] {
+        for (id, on) in [
+            (MENU_PAUSE, choices.paused),
+            (MENU_DANCE, choices.dances),
+            (MENU_CLOSE, choices.closeups),
+            (MENU_STARTUP, choices.startup),
+        ] {
             CheckDlgButton(window, id as i32, on.into());
         }
         let size = GetSystemMetrics(SM_CXICON).max(16);
@@ -310,7 +316,7 @@ fn area_of(window: HWND, id: usize) -> RECT {
 fn label(window: HWND, id: usize) -> RECT {
     let (area, unit) = (area_of(window, id), |size: f32| (size * scale(window)) as i32);
     match id {
-        MENU_PAUSE | MENU_DANCE | MENU_STARTUP => {
+        MENU_PAUSE | MENU_DANCE | MENU_CLOSE | MENU_STARTUP => {
             RECT { left: area.left + unit(5.0), right: area.right - unit(54.0), ..area }
         }
         MENU_FUR..MENU_SIZE => RECT { top: area.top + unit(60.0), ..area },
@@ -381,7 +387,7 @@ fn backdrop(window: HWND, area: RECT) -> Canvas {
     for card in CARDS.map(|area| mapped(window, area)) {
         canvas.fill(card, look.card, 1.0, 1.0, rounded(card, 14.0 * unit));
     }
-    for row in 1..4 {
+    for row in 1..5 {
         let [left, top, right, _] = mapped(window, [19, CARDS[1][1] + row * ROW, 212, 0]);
         canvas.fill([left, top, right, top + 1.0], look.fill, 1.0, 1.0, |_, _| -1.0);
     }
@@ -427,7 +433,7 @@ fn draw_button(window: HWND, note: &NMCUSTOMDRAW) {
     let middle = (spot[1] + spot[3]) / 2.0;
     let mut corner = 10.0 * unit;
     match id {
-        MENU_PAUSE | MENU_DANCE | MENU_STARTUP => {
+        MENU_PAUSE | MENU_DANCE | MENU_CLOSE | MENU_STARTUP => {
             let right = spot[2] - 5.0 * unit;
             let track = [right - 42.0 * unit, middle - 12.0 * unit, right, middle + 12.0 * unit];
             let color = if on { look.accent } else { look.off };
@@ -475,7 +481,7 @@ fn draw_button(window: HWND, note: &NMCUSTOMDRAW) {
     }
     copy(&canvas, note.hdc, note.rc.left, note.rc.top);
     let (letters, length) = text(window, id);
-    let is_switch = matches!(id, MENU_PAUSE | MENU_DANCE | MENU_STARTUP);
+    let is_switch = matches!(id, MENU_PAUSE | MENU_DANCE | MENU_CLOSE | MENU_STARTUP);
     (words.left, words.right) = (words.left - area.left, words.right - area.left);
     (words.top, words.bottom) = (words.top - area.top, words.bottom - area.top);
     // Setelah tab: pintasan keyboard, di kanan dan lebih redup.
@@ -547,7 +553,7 @@ mod tests {
     use super::*;
     use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleDC, DT_CALCRECT, DeleteDC, GetDC, ReleaseDC, SelectObject};
 
-    const NONE: Choices = Choices { fur: 0, size: 1, paused: false, dances: false, startup: false };
+    const NONE: Choices = Choices { fur: 0, size: 1, paused: false, dances: false, closeups: false, startup: false };
 
     /// Nomor semua kotak dan bulatan yang tercentang.
     fn checked(window: HWND) -> Vec<usize> {
@@ -580,8 +586,8 @@ mod tests {
     fn opens_with_the_current_choices_and_follows_changes() {
         with_window(&Choices { fur: 3, dances: true, ..NONE }, |window| {
             assert_eq!(checked(window), [MENU_FUR + 3, MENU_SIZE + 1, MENU_DANCE]);
-            show(window, &Choices { fur: 5, size: 2, paused: true, startup: true, ..NONE });
-            assert_eq!(checked(window), [MENU_FUR + 5, MENU_SIZE + 2, MENU_PAUSE, MENU_STARTUP]);
+            show(window, &Choices { fur: 5, size: 2, paused: true, closeups: true, startup: true, ..NONE });
+            assert_eq!(checked(window), [MENU_FUR + 5, MENU_SIZE + 2, MENU_PAUSE, MENU_CLOSE, MENU_STARTUP]);
             show(window, &NONE);
             assert_eq!(checked(window), [MENU_FUR, MENU_SIZE + 1]);
         });
@@ -589,7 +595,8 @@ mod tests {
 
     fn buttons() -> impl Iterator<Item = usize> {
         let sizes = MENU_SIZE..MENU_SIZE + SIDES.len();
-        (MENU_FUR..MENU_FUR + FURS.len()).chain(sizes).chain([MENU_PAUSE, MENU_DANCE, MENU_STARTUP, MENU_QUIT])
+        let switches = [MENU_PAUSE, MENU_DANCE, MENU_CLOSE, MENU_STARTUP];
+        (MENU_FUR..MENU_FUR + FURS.len()).chain(sizes).chain(switches).chain([MENU_QUIT])
     }
 
     #[test]
@@ -613,7 +620,7 @@ mod tests {
             let hdc = CreateCompatibleDC(null_mut());
             let pixels = crate::new_bitmap(hdc, SIDE).unwrap();
             SendMessageW(GetDlgItem(window, id as i32), WM_PRINTCLIENT, hdc as usize, PRF_CLIENT as isize);
-            let copy = std::slice::from_raw_parts(pixels, SIDE * SIDE).iter().map(|pixel| pixel & 0xFF_FFFF).collect();
+            let copy = (*pixels).iter().map(|pixel| pixel & 0xFF_FFFF).collect();
             DeleteDC(hdc);
             copy
         }
@@ -621,11 +628,11 @@ mod tests {
 
     #[test]
     fn only_chosen_buttons_are_yellow() {
-        with_window(&Choices { fur: 2, dances: true, ..NONE }, |window| {
+        with_window(&Choices { fur: 2, closeups: true, ..NONE }, |window| {
             for id in buttons() {
                 let pixels = painted(window, id);
                 assert!(pixels.contains(&DARK.text) || pixels.contains(&DARK.quiet), "tombol {id} tanpa tulisan");
-                let on = [MENU_FUR + 2, MENU_DANCE].contains(&id);
+                let on = [MENU_FUR + 2, MENU_CLOSE].contains(&id);
                 assert_eq!(pixels.contains(&DARK.accent), on, "tombol {id}");
             }
         });

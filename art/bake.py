@@ -1,7 +1,13 @@
-"""Kecilkan render nomor bahan jadi gambar 1 byte per piksel. Cuma butuh numpy."""
+"""Kecilkan render nomor bahan jadi gambar 1 byte per piksel, lalu padatkan. Cuma butuh numpy.
+
+python art/bake.py padat target/gambar art/cat.bin
+python art/bake.py buka art/cat.bin target/gambar
+"""
+import math
 import os
 import re
 import struct
+import sys
 import zlib
 
 import numpy as np
@@ -15,9 +21,9 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../src/poses
 CODE = {name: int(value) for name, value in re.findall(r"pub const (\w+): \w+ = (\d+);", _source)}
 CODE |= {name: (int(x), int(y)) for name, x, y in re.findall(r"(\w+): \(i32, i32\) = \((\d+), (\d+)\)", _source)}
 PAIRS = [(CODE[a], CODE[b]) for a, b in re.findall(r"^    \((\w+), (\w+)\),", _source, re.M)]
-CLEAR, WHITE, FUR, EYE, INK, YELLOW, PINK, GREY, BLUE, FOLD = (
-    CODE[n] for n in "CLEAR WHITE FUR EYE INK YELLOW PINK GREY BLUE FOLD".split())
-KINDS = 10
+CLEAR, WHITE, FUR, EYE, INK, YELLOW, PINK, GREY, BLUE, FOLD, RED, ORANGE = (
+    CODE[n] for n in "CLEAR WHITE FUR EYE INK YELLOW PINK GREY BLUE FOLD RED ORANGE".split())
+KINDS = 12
 LOOKUP = {}
 for _i, (_a, _b) in enumerate(PAIRS):
     LOOKUP[_a, _b] = (_i, False)
@@ -59,14 +65,13 @@ def strokes(items, n):
     return mask
 
 
-def bake(ids, fold, size=SIZE, props=()):
+def bake(ids, fold, size=SIZE, props=(), outline=OUTLINE):
     """`ids` nomor bahan dan `fold` letak garis lipatan di bulu, keduanya persegi dan beberapa kali lebih besar dari `size`.
 
     `props` benda 2D di atas kucing: warna, garis-garisnya, dan tebal garis putih di sekelilingnya.
     """
     step = ids.shape[0] // size
-    outline = grow(ids > 0, OUTLINE * ids.shape[0] / SIZE) & (ids == 0)
-    ids = np.where(outline, WHITE, ids)
+    ids = np.where(grow(ids > 0, outline * ids.shape[0] / SIZE) & (ids == 0), WHITE, ids)
     for color, items, rim in props:
         shape = strokes(items, ids.shape[0])
         if rim:
@@ -98,7 +103,18 @@ def bake(ids, fold, size=SIZE, props=()):
     return out
 
 
-COLORS = {WHITE: 0xFFFFFF, INK: 0x101010, YELLOW: 0xFFD24A, PINK: 0xFF7A9C, GREY: 0x9AA3B2, BLUE: 0x5BB8FF}
+def bake_close(ids, fold, props, distance):
+    """Kucing yang nempel ke layar, dari render 1440 x 1440. `distance` jaraknya ke kamera. Hasilnya 360 x 360."""
+    # Garis luarnya setebal kucing biasa waktu jauh, dan menebal pelan-pelan waktu mendekat.
+    outline = (1.8 + 1.4 * (386 - distance) / 300) * 1440 / 1760
+    # Tepi kosong 160 di render, yaitu 40 di hasilnya, supaya `grow` tidak menyambung dari pinggir ke pinggir seberang.
+    whole = bake(np.pad(ids, 160), np.pad(fold, 160), 440, props, outline)
+    picture = whole[40:400, 40:400]
+    assert np.count_nonzero(picture) == np.count_nonzero(whole), "ada yang terpotong di tepi gambar"
+    return picture
+
+
+COLORS = {WHITE: 0xFFFFFF, INK: 0x101010, YELLOW: 0xFFD24A, PINK: 0xFF7A9C, GREY: 0x9AA3B2, BLUE: 0x5BB8FF, RED: 0xF2453D, ORANGE: 0xF08A3C}
 FURS = {  # Bulu, garis lipatan, mata.
     "Hitam": (0x0B0B0D, 0x5A5A63, 0xF2B430),
     "Oranye": (0xE8873A, 0xB05A1C, 0x4A2410),
@@ -146,6 +162,42 @@ def shrink(baked, fur, size):
     return np.rint(np.clip(full, 0, 255)).astype(np.uint8)
 
 
+def pack(pictures):
+    """Isi `cat.bin`: letak tiap gambar (u32), dihitung dari akhir tabel, lalu pasangan (panjang, nilai).
+
+    Gambar yang sama persis memakai letak yang sama.
+    """
+    places, offsets, body = {}, [], bytearray()
+    for picture in pictures:
+        flat = np.asarray(picture, np.uint8).ravel()
+        key = flat.tobytes()
+        if key not in places:
+            places[key] = len(body)
+            at = np.arange(flat.size)
+            new = np.r_[True, flat[1:] != flat[:-1]]
+            # Panjangnya 1 byte, jadi deretan dipotong tiap 255.
+            starts = np.flatnonzero((at - np.maximum.accumulate(np.where(new, at, 0))) % 255 == 0)
+            body += np.stack([np.diff(starts, append=flat.size), flat[starts]], 1).astype(np.uint8).tobytes()
+        offsets.append(places[key])
+    return struct.pack(f"<{len(offsets)}I", *offsets) + bytes(body)
+
+
+def unpack(data, count):
+    """Kebalikan `pack`: `count` gambar persegi."""
+    offsets = struct.unpack_from(f"<{count}I", data)
+    body = np.frombuffer(data, np.uint8, offset=4 * count)
+    # Tiap gambar berakhir di awal gambar berikutnya.
+    starts = sorted(set(offsets))
+    ends = dict(zip(starts, starts[1:] + [body.size]))
+    pictures = []
+    for start in offsets:
+        lengths, values = body[start:ends[start]].reshape(-1, 2).T
+        flat = np.repeat(values, lengths)
+        side = math.isqrt(flat.size)
+        pictures.append(flat.reshape(side, side))
+    return pictures
+
+
 def save_ico(path, images):
     pictures = [png(image) for image in images]
     data, at = struct.pack("<HHH", 0, 1, len(images)), 6 + 16 * len(images)
@@ -155,3 +207,21 @@ def save_ico(path, images):
         at += len(picture)
     with open(path, "wb") as file:
         file.write(data + b"".join(pictures))
+
+
+if __name__ == "__main__":
+    mode, source, target = sys.argv[1:]
+    names = [f"{i:03}.npy" for i in range(CODE["COUNT"])]
+    if mode == "padat":
+        pictures = [np.load(os.path.join(source, name)) for name in names]
+        data = pack(pictures)
+        assert all(map(np.array_equal, unpack(data, len(pictures)), pictures)), "hasil buka beda dari aslinya"
+        with open(target, "wb") as file:
+            file.write(data)
+    elif mode == "buka":
+        os.makedirs(target, exist_ok=True)
+        with open(source, "rb") as file:
+            for name, picture in zip(names, unpack(file.read(), len(names))):
+                np.save(os.path.join(target, name), picture)
+    else:
+        sys.exit(f"perintah tidak dikenal: {mode}")

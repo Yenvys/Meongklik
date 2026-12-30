@@ -1,5 +1,5 @@
 //! Mengganti pointer panah dan tangan dengan titik, dan memulihkannya.
-#![cfg_attr(feature = "tanpa_titik", allow(dead_code, unused_imports))]
+#![cfg_attr(any(test, feature = "tanpa_titik"), allow(dead_code, unused_imports))]
 
 use std::{mem::zeroed, ptr::null_mut};
 use windows_sys::Win32::{
@@ -14,7 +14,7 @@ use windows_sys::Win32::{
 const DOTS: [(u32, f32); 2] = [(OCR_NORMAL, 7.0), (OCR_HAND, 10.0)];
 
 pub fn apply() {
-    #[cfg(not(feature = "tanpa_titik"))]
+    #[cfg(not(any(test, feature = "tanpa_titik")))]
     for (id, radius) in DOTS {
         // SAFETY: SetSystemCursor mengambil alih kursor kalau berhasil, jadi cuma dihapus kalau gagal.
         unsafe {
@@ -29,7 +29,7 @@ pub fn apply() {
 
 /// Memuat ulang skema pointer milik user. Aman dipanggil kapan saja, termasuk saat crash.
 pub fn restore() {
-    #[cfg(not(feature = "tanpa_titik"))]
+    #[cfg(not(any(test, feature = "tanpa_titik")))]
     // SAFETY: SPI_SETCURSORS tidak memakai parameter lain.
     unsafe {
         SystemParametersInfoW(SPI_SETCURSORS, 0, null_mut(), 0);
